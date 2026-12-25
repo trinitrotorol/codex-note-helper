@@ -117,13 +117,13 @@ only the static social preview and must not replace the captured demo.
    VSIX entry, and downloaded Marketplace VSIX entry to have the same SHA-256.
 8. Push the reviewed commit to `main`, create a new immutable `vX.Y.Z` tag, and
    let the pinned release workflow build and publish the tagged source.
-9. Verify the public Marketplace package matches the tested VSIX before making
-   the GitHub draft public.
+9. Confirm the workflow verified the public Marketplace payload and published
+   the GitHub draft with the tested VSIX and its checksum.
 
-Marketplace authentication is time-bounded and documented separately in
-[`.github/RELEASE_AUTH.md`](.github/RELEASE_AUTH.md). Do not invent or broaden
-credentials, print tokens, move an existing tag, or bypass the workflow's draft
-and payload-comparison gates.
+Marketplace Trusted Publishing uses GitHub Actions OIDC through the
+`vscode-marketplace` environment. See [`.github/RELEASE_AUTH.md`](.github/RELEASE_AUTH.md)
+for policy settings and retry instructions. Never add a Marketplace token,
+move an existing tag, or bypass the draft and payload checks.
 
 ## Reporting issues
 

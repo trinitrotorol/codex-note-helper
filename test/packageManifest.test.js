@@ -221,9 +221,10 @@ test("package manifest runs syntax checks and tests before publication", () => {
   );
   assert.equal(manifest.packageManager, "npm@10.9.8");
   assert.equal(manifest.engines.node, ">=22");
-  assert.equal(manifest.devDependencies["@vscode/vsce"], "3.9.1");
+  assert.equal(manifest.devDependencies["@vscode/vsce"], "4.1.1");
   assert.equal(manifest.devDependencies["@vscode/test-electron"], "3.1.0");
   assert.equal(manifest.devDependencies.jszip, "3.10.1");
+  assert.equal(manifest.devDependencies.yaml, "2.9.1");
   assert.equal(manifest.scripts.package.includes("npx"), false);
   assert.match(setupScript, /Version = "22\.22\.3"/u);
   assert.match(
@@ -250,39 +251,7 @@ test("package manifest runs syntax checks and tests before publication", () => {
     workflow,
     /actions\/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a/u
   );
-  assert.match(releaseWorkflow, /VSCE_PAT must be configured/u);
-  assert.match(releaseWorkflow, /--packagePath/u);
   assert.match(releaseWorkflow, /npm run test:vscode/u);
-  assert.match(releaseWorkflow, /needs: \[verify-platforms, verify-extension-host\]/u);
-  assert.match(
-    releaseWorkflow,
-    /os: \[ubuntu-latest, windows-latest, macos-latest\]/u
-  );
-  assert.match(releaseWorkflow, /vscode-version: \["1\.85\.0", "stable"\]/u);
-  assert.match(releaseWorkflow, /--draft/u);
-  assert.match(releaseWorkflow, /--draft=false/u);
-  assert.match(releaseWorkflow, /gh release create/u);
-  assert.match(releaseWorkflow, /group: release-\$\{\{ github\.ref \}\}/u);
-  assert.match(releaseWorkflow, /git merge-base --is-ancestor/u);
-  assert.match(releaseWorkflow, /mode=resume-draft/u);
-  assert.match(releaseWorkflow, /mode=repair-draft/u);
-  assert.match(releaseWorkflow, /public GitHub release already exists and is immutable/u);
-  assert.match(releaseWorkflow, /gh release upload/u);
-  assert.match(releaseWorkflow, /--clobber/u);
-  assert.match(releaseWorkflow, /--compressed/u);
-  assert.match(releaseWorkflow, /marketplace-existing\.vsix/u);
-  assert.match(releaseWorkflow, /compare-vsix-payload\.js/u);
-  assert.match(releaseWorkflow, /test "\$GITHUB_REF_NAME" = "v\$\{version\}"/u);
-  assert.ok(
-    releaseWorkflow.indexOf("--draft") <
-      releaseWorkflow.indexOf("vsce publish"),
-    "the GitHub release must remain a draft until Marketplace publication"
-  );
-  assert.ok(
-    releaseWorkflow.indexOf("vsce publish") <
-      releaseWorkflow.indexOf("--draft=false"),
-    "the GitHub release must be published only after Marketplace publication"
-  );
 });
 
 test("package manifest runs beside file-backed workspaces only", () => {

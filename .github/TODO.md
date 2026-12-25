@@ -63,5 +63,5 @@ looks like an intentional discard even though no explicit decision was made.
       rejection, and cleanup. Verify that recovering a pending review does not
       start another Codex generation or consume additional usage.
 
-The separate Marketplace authentication migration remains tracked in
-[RELEASE_AUTH.md](RELEASE_AUTH.md#direct-marketplace-oidc-migration-todo).
+Confirm the first tagged release using Marketplace Trusted Publishing as
+described in [RELEASE_AUTH.md](RELEASE_AUTH.md#recovery-and-first-release).

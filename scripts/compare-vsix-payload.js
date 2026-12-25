@@ -13,8 +13,9 @@ function updateFramed(hash, value) {
   hash.update(buffer);
 }
 
-async function extensionPayloadDigest(filePath) {
-  const archive = await JSZip.loadAsync(fs.readFileSync(filePath), {
+async function extensionPayloadDigest(source, expectedManifest) {
+  const bytes = Buffer.isBuffer(source) ? source : fs.readFileSync(source);
+  const archive = await JSZip.loadAsync(bytes, {
     checkCRC32: true
   });
   const entries = Object.values(archive.files)
@@ -24,7 +25,16 @@ async function extensionPayloadDigest(filePath) {
     entries.length === 0 ||
     !entries.some((entry) => entry.name === "extension/package.json")
   ) {
-    throw new Error(`${path.basename(filePath)} has no VSIX extension payload.`);
+    const fileName = Buffer.isBuffer(source) ? "Package" : path.basename(source);
+    throw new Error(`${fileName} has no VSIX extension payload.`);
+  }
+  if (expectedManifest) {
+    const manifest = JSON.parse(await archive.file("extension/package.json").async("string"));
+    for (const field of ["publisher", "name", "version"]) {
+      if (manifest[field] !== expectedManifest[field]) {
+        throw new Error(`VSIX ${field} does not match the tagged manifest.`);
+      }
+    }
   }
 
   const hash = crypto.createHash("sha256");

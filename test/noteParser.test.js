@@ -8,8 +8,12 @@ const {
   discoverHeadings,
   findEmptyHeadingSections,
   findTargetHeadingSections,
+  getHeadingStates,
+  headingAtLine,
   isBulletLine,
-  parseHeadingSections
+  parseHeadingSections,
+  selectHeadingUpdates,
+  toggleHeadingLock
 } = require("../lib/noteParser");
 
 function countOccurrences(text, value) {
@@ -174,6 +178,24 @@ test("Setext headings are recognized outside comments and code", () => {
   assert.deepEqual(levelTwo.map((section) => section.title), ["Setext two"]);
   assert.equal(levelOne[0].kind, "setext");
   assert.equal(levelTwo[0].kind, "setext");
+});
+
+test("note metadata is not an actionable heading and remains byte-for-byte unchanged", () => {
+  for (const end of ["---", "..."]) {
+    const metadata = `\uFEFF---\r\n# A comment\r\ntitle: Private\r\ntags: [a]\r\n${end}\r\n`;
+    const text = metadata + "\r\nReal heading\r\n---\r\n";
+    const sections = getHeadingStates(text, "appendAlways");
+    assert.equal(sections.length, 1);
+    assert.equal(sections[0].title, "Real heading");
+    assert.equal(sections[0].lineIndex, 6);
+    assert.equal(headingAtLine(sections, 2), undefined);
+    assert.doesNotMatch(buildCodexExecPrompt(sections), /Private|A comment|tags: \[a\]/u);
+    const result = applyGeneratedSectionUpdates(text, sections, [
+      { id: sections[0].id, content: "Draft" }
+    ]);
+    assert.ok(result.text.startsWith(text));
+  }
+  assert.equal(getHeadingStates("---\nReal title\n---")[0].title, "Real title");
 });
 
 test("a multiline paragraph becomes one Setext heading", () => {
@@ -723,7 +745,7 @@ test("a duplicate heading inserted before an owned heading does not steal its id
   assert.match(refreshed, /original source[\s\S]*new generated text/);
 });
 
-test("safe target policies can refresh their own generated block", () => {
+test("safe policies skip generated blocks in batches and permit explicit regeneration", () => {
   const emptySource = "# Empty\n";
   const emptyTarget = findTargetHeadingSections(emptySource, 1, "emptyOnly")[0];
   const generatedEmpty = applyGeneratedSectionUpdates(emptySource, [emptyTarget], [
@@ -734,8 +756,15 @@ test("safe target policies can refresh their own generated block", () => {
     1,
     "emptyOnly"
   );
-  assert.equal(refreshedEmpty.length, 1);
-  assert.equal(refreshedEmpty[0].isEmpty, true);
+  assert.deepEqual(refreshedEmpty, []);
+  const [empty] = getHeadingStates(generatedEmpty, "emptyOnly");
+  assert.equal(empty.isEmpty, true);
+  assert.equal(empty.hasGenerated && empty.eligible, true);
+  const regenerated = applyGeneratedSectionUpdates(generatedEmpty, [empty], [
+    { id: empty.id, content: "second" }
+  ]).text;
+  assert.match(regenerated, /second/u);
+  assert.doesNotMatch(regenerated, /first/u);
 
   const listSource = "# Sources\n\n- paper A\n";
   const listTarget = findTargetHeadingSections(
@@ -751,8 +780,125 @@ test("safe target policies can refresh their own generated block", () => {
     1,
     "emptyOrBulletsOnly"
   );
-  assert.equal(refreshedList.length, 1);
-  assert.equal(refreshedList[0].isBulletsOnly, true);
+  assert.deepEqual(refreshedList, []);
+  const [list] = getHeadingStates(generatedList, "emptyOrBulletsOnly");
+  assert.equal(list.isBulletsOnly, true);
+  assert.equal(list.hasGenerated && list.eligible, true);
+  const prompt = buildCodexExecPrompt([list], { fillPolicy: "emptyOrBulletsOnly" });
+  assert.match(prompt, /paper A/u);
+  assert.match(prompt, /summary/u);
+  assert.doesNotMatch(prompt, /heading-[a-f0-9]{64}/u);
+});
+
+test("25 generated headings and one new heading require just one target", () => {
+  const text = "# Repeat\n\n".repeat(25);
+  const sections = findTargetHeadingSections(text);
+  const previous = applyGeneratedSectionUpdates(text, sections, sections.map(
+    ({ id }, index) => ({ id, content: `Draft ${index}` })
+  )).text;
+  const next = previous + "\n# Repeat\n";
+  const targets = findTargetHeadingSections(next);
+  assert.equal(targets.length, 1);
+  assert.equal(findTargetHeadingSections(next, 1, "appendAlways").length, 26);
+  assert.deepEqual(
+    findTargetHeadingSections(next, 1, "appendAlways", { missingOnly: true }),
+    targets
+  );
+  const changed = applyGeneratedSectionUpdates(next, targets, [
+    { id: targets[0].id, content: "Last" }
+  ]).text;
+  assert.ok(changed.startsWith(next));
+  assert.equal(findEmptyHeadingSections(changed).length, 0);
+});
+
+test("cursor selects the innermost real heading, including Setext, body and EOF", () => {
+  const text = "Intro\n\n# A\n\nChild\n---\n\n```\n# Code\n```\n# A\n";
+  const states = getHeadingStates(text, "appendAlways");
+  assert.equal(states.length, 3);
+  assert.equal(headingAtLine(states, 0), undefined);
+  assert.equal(headingAtLine(states, 2), states[0]);
+  assert.equal(headingAtLine(states, 4), states[1]);
+  assert.equal(headingAtLine(states, 5), states[1]);
+  assert.equal(headingAtLine(states, 8), states[1]);
+  assert.equal(headingAtLine(states, 11), states[2]);
+  assert.equal(headingAtLine(states, 12), undefined);
+  assert.notEqual(states[0].id, states[2].id);
+});
+
+test("lock is reversible, survives rename and protects hand edits in every policy", () => {
+  const text = "# Topic\r\n\r\n# Next";
+  const [target] = findTargetHeadingSections(text);
+  const generated = applyGeneratedSectionUpdates(text, [target], [
+    { id: target.id, content: "Hand-edited line\n## Draft child\nDetails" }
+  ]).text;
+  const lock = toggleHeadingLock(generated, 4);
+  assert.equal(lock.locked, true);
+  assert.equal(lock.edits.length, 1);
+  assert.equal(lock.text.replace(" locked -->", " -->"), generated);
+  const renamed = lock.text.replace("# Topic", "# Renamed");
+  assert.throws(() => buildCodexExecPrompt(parseHeadingSections(renamed)), /parsed section/u);
+  for (const policy of ["emptyOnly", "emptyOrBulletsOnly", "appendAlways"]) {
+    const [locked] = getHeadingStates(renamed, policy);
+    assert.equal(locked.id, target.id);
+    assert.ok(locked.locked && !locked.eligible);
+    assert.deepEqual(findTargetHeadingSections(renamed, 1, policy).map(s => s.title), ["Next"]);
+    assert.throws(() => buildCodexExecPrompt([locked]), /parsed section/u);
+    assert.throws(() => applyGeneratedSectionUpdates(renamed, [{ ...locked, locked: false }], [
+      { id: target.id, content: "replacement" }
+    ]), /locked/u);
+  }
+  const unlocked = toggleHeadingLock(renamed, 0);
+  assert.equal(unlocked.locked, false);
+  assert.equal(unlocked.text, generated.replace("# Topic", "# Renamed"));
+  assert.equal(toggleHeadingLock(text, 0), undefined);
+  for (const broken of [
+    lock.text.replace(" locked -->", " locked locked -->"),
+    lock.text.replace(" locked -->", " lock -->"),
+    lock.text.replace(/-1 -->/u, "-1 locked -->")
+  ]) {
+    assert.throws(() => getHeadingStates(broken), /ownership/u);
+  }
+});
+
+test("parent generation never transmits a locked child's text or metadata", () => {
+  const source = "# Parent\nsource\n## Private\n";
+  const [child] = findTargetHeadingSections(source, 2);
+  const generated = applyGeneratedSectionUpdates(source, [child], [
+    { id: child.id, content: "Private draft" }
+  ]).text;
+  const locked = toggleHeadingLock(generated, 2).text;
+  const [parent] = findTargetHeadingSections(locked, 1, "appendAlways");
+  const prompt = buildCodexExecPrompt([parent], { fillPolicy: "appendAlways" });
+  assert.match(prompt, /source/u);
+  assert.doesNotMatch(prompt, /Private|heading-[a-f0-9]{64}/u);
+  const result = applyGeneratedSectionUpdates(locked, [parent], [
+    { id: parent.id, content: "Parent draft" }
+  ]);
+  assert.ok(result.text.endsWith(locked.slice(locked.indexOf("## Private"))));
+});
+
+test("partial review uses the original ranges, rejects invalid choices and ignores unchanged drafts", () => {
+  const source = "# A\n\n# A\n\n# A";
+  const targets = findTargetHeadingSections(source);
+  const proposal = applyGeneratedSectionUpdates(source, targets, targets.map(
+    (target, i) => ({ id: target.id, content: `Proposal ${i}` })
+  ).reverse());
+  const ids = targets.map((target) => target.id);
+  const chosen = selectHeadingUpdates(source, proposal, [ids[2], ids[0]]);
+  assert.equal(chosen.updatedCount, 2);
+  assert.deepEqual(chosen.edits, [proposal.edits[0], proposal.edits[2]]);
+  assert.match(chosen.text, /Proposal 0[\s\S]*Proposal 2/u);
+  assert.doesNotMatch(chosen.text, /Proposal 1/u);
+  assert.equal(findTargetHeadingSections(chosen.text)[0].id, ids[1]);
+  for (const invalid of [[], [ids[2], ids[2]], ["unknown"]]) {
+    assert.throws(() => selectHeadingUpdates(source, proposal, invalid), /selection/u);
+  }
+  const again = findTargetHeadingSections(chosen.text, 1, "appendAlways");
+  const changed = applyGeneratedSectionUpdates(chosen.text, again, again.map(
+    (target, i) => ({ id: target.id, content: `Proposal ${i}` })
+  ));
+  assert.equal(changed.updatedCount, 1);
+  assert.equal(changed.text, proposal.text);
 });
 
 test("parent and child ownership blocks remain isolated across separate reruns", () => {

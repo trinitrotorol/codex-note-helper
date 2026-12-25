@@ -7,17 +7,100 @@ const vscode = require("vscode");
 const extensionId = "trinitrotorol.codex-note-helper";
 const publicCommands = [
   "codexNoteHelper.fillWithCodex",
+  "codexNoteHelper.generateCurrentHeading",
+  "codexNoteHelper.generateMissingHeadings",
+  "codexNoteHelper.toggleHeadingLock",
   "codexNoteHelper.cancelRun",
   "codexNoteHelper.reopenPendingReview",
   "codexNoteHelper.applyPendingReview",
+  "codexNoteHelper.selectReviewHeadings",
   "codexNoteHelper.discardPendingReview",
   "codexNoteHelper.listTargetHeadings",
   "codexNoteHelper.deleteFailureLog",
   "codexNoteHelper.setMode",
   "codexNoteHelper.setFillPolicy",
   "codexNoteHelper.runDiagnostics",
-  "codexNoteHelper.chooseCliSource"
+  "codexNoteHelper.chooseCliSource",
+  "codexNoteHelper.reportBug",
+  "codexNoteHelper.requestFeature"
 ];
+
+async function verifyFeedbackLinks(extension) {
+  // Exercise the installed code with VS Code's real URI conversion. Keep
+  // external navigation out of the test, including on CI.
+  const { openFeedback } = require(path.join(extension.extensionPath, "lib", "feedback.js"));
+  const ja = require(path.join(extension.extensionPath, "l10n", "bundle.l10n.ja.json"));
+  const links = [];
+  const host = {
+    Uri: vscode.Uri,
+    env: {
+      async openExternal(uri) {
+        assert.ok(uri instanceof vscode.Uri);
+        links.push(new URL(encodeURI(uri.toString(true))));
+        return true;
+      }
+    }
+  };
+  await openFeedback(host, (key) => ja[key], "bug");
+  await openFeedback(host, (key) => ja[key], "feature");
+  assert.equal(links.length, 2);
+  for (const link of links) {
+    assert.equal(link.origin + link.pathname, extension.packageJSON.bugs.url + "/new");
+    assert.deepEqual([...link.searchParams.keys()], ["title", "body"]);
+    assert.match(link.searchParams.get("body"), /公開されます。.*\n\n\*\*/su);
+  }
+  assert.equal(links[0].searchParams.get("title").trim(), "[不具合]");
+  assert.match(links[0].searchParams.get("body"), /再現手順\*\*\n1\./u);
+  assert.equal(links[1].searchParams.get("title").trim(), "[機能要望]");
+  assert.match(links[1].searchParams.get("body"), /どんな機能/u);
+}
+
+async function verifyHeadingActions(extension, workspacePath, runtime) {
+  const uri = vscode.Uri.file(path.join(workspacePath, "headings.md"));
+  const document = await vscode.workspace.openTextDocument(uri);
+  const editor = await vscode.window.showTextDocument(document, { preview: false });
+  const before = document.getText();
+  async function getActions() {
+    const lenses = await vscode.commands.executeCommand("vscode.executeCodeLensProvider", uri, 100);
+    return lenses.filter((lens) => lens.command?.command.startsWith("codexNoteHelper."));
+  }
+  const actions = await getActions();
+  assert.deepEqual(
+    actions.filter((lens) => lens.command.command.endsWith(".generateCurrentHeading"))
+      .map((lens) => lens.range.start.line),
+    [2, 4, 6],
+    "Both repeated headings and the existing draft should have an action."
+  );
+  const lock = actions.find((lens) => lens.command.command.endsWith(".toggleHeadingLock"));
+  assert.ok(lock);
+  assert.equal(lock.range.start.line, 6);
+  // The cursor is elsewhere. The real CodeLens argument must still address
+  // the original heading. Locking a hand edit should be a single undo step.
+  editor.selection = new vscode.Selection(2, 0, 2, 0);
+  await vscode.commands.executeCommand(lock.command.command, ...lock.command.arguments);
+  assert.ok(document.getText().includes(" locked -->"));
+  assert.equal(document.getText().replace(" locked -->", " -->"), before);
+  const lockedActions = (await getActions()).filter((lens) => lens.range.start.line === 6);
+  assert.equal(lockedActions.length, 1);
+  assert.equal(lockedActions[0].command.command, "codexNoteHelper.toggleHeadingLock");
+  await vscode.commands.executeCommand("undo");
+  assert.equal(document.getText(), before);
+  assert.equal(document.isDirty, false);
+
+  const parser = require(path.join(extension.extensionPath, "lib", "noteParser.js"));
+  const headings = parser.findTargetHeadingSections(before, 2);
+  const proposal = parser.applyGeneratedSectionUpdates(before, headings,
+    headings.map(({ id }, index) => ({ id, content: `Synthetic proposal ${index}` })));
+  const one = parser.selectHeadingUpdates(before, proposal, [headings[1].id]);
+  await runtime.applyProposedEdits(document, before, document.version, one);
+  assert.equal(document.getText(), one.text);
+  assert.match(document.getText(), /Synthetic proposal 1/u);
+  assert.doesNotMatch(document.getText(), /Synthetic proposal 0/u);
+  assert.equal(parser.findTargetHeadingSections(document.getText(), 2).length, 1);
+  await vscode.commands.executeCommand("undo");
+  assert.equal(document.getText(), before);
+  assert.equal(document.isDirty, false);
+}
 
 async function run() {
   const extension = vscode.extensions.getExtension(extensionId);
@@ -53,6 +136,7 @@ async function run() {
       `Missing packaged command: ${command}`
     );
   }
+  await verifyFeedbackLinks(extension);
 
   const workspacePath = process.env.CNH_TEST_WORKSPACE;
   assert.ok(workspacePath, "CNH_TEST_WORKSPACE was not provided.");
@@ -105,7 +189,8 @@ async function run() {
   const sourceTabsBeforeApply = sourceTabs();
   assert.equal(sourceTabsBeforeApply[0].group.viewColumn, sourceViewColumn);
   const packagedRuntime = require(path.join(extension.extensionPath, "extension.js"));
-  const insertion = "<!-- packaged-apply-test -->\n";
+  const insertion = "<!-- packaged-apply-test -->" +
+    (document.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n");
   await packagedRuntime.applyProposedEdits(document, before, document.version, {
     edits: [{ start: 0, end: 0, replacement: insertion }],
     text: insertion + before,
@@ -151,6 +236,7 @@ async function run() {
   await vscode.commands.executeCommand("undo");
   assert.equal(document.getText(), before);
   assert.equal(document.isDirty, false);
+  await verifyHeadingActions(extension, workspacePath, packagedRuntime);
   await vscode.commands.executeCommand("workbench.action.closeAllEditors");
 }
 

@@ -21,6 +21,14 @@ function jsonlMessage(value) {
   ].join("\n");
 }
 
+test("metadata-looking fragments cannot mask a heading at the target level", () => {
+  const markdown = "---\ntitle: Test\n# Outside\n---";
+  assert.equal(containsDisallowedHeading(markdown, 1), true);
+  assert.throws(() => parseGeneratedUpdates(jsonlMessage({
+    updates: [{ targetIndex: 0, markdown }], warnings: []
+  }), [{ level: 1 }]), /escape/u);
+});
+
 test("buildOutputSchema constrains target indexes and item count", () => {
   const schema = buildOutputSchema(3, 5000);
   assert.equal(schema.properties.updates.minItems, 3);

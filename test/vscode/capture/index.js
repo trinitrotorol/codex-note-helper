@@ -174,7 +174,6 @@ async function runCapture(extension, runtime, document, originalText) {
     onPhase: () => {},
     originalText,
     originalVersion: document.version,
-    proposedText: application.text,
     signal: controller.signal,
     state,
     warnings: []

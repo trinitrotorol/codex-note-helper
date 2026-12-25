@@ -6,12 +6,9 @@ configured for Codex, not as an offline or local-only model.
 
 ## Supported Versions
 
-Security fixes are provided for the latest released version only. Version 0.3.4
-uses the structured-proposal and validated-application design introduced in
-0.3.0, retains recoverable pending reviews and allowlisted preflight reason
-codes, and adds layout-preserving text-only Apply plus fail-closed save-state
-reporting without weakening the review or logging boundaries. Its icon update
-does not change the extension runtime or data-handling boundaries.
+Security fixes are provided for the latest released version only. Version 0.4.0
+extends the structured proposal and review workflow with per-heading actions,
+explicit draft locks and selection within a pending proposal.
 
 ## Trust and Workspace Requirements
 
@@ -36,7 +33,8 @@ until it passes structural and document-state validation.
 After mandatory first-run data consent, a generation run can send:
 
 - target indexes and heading titles,
-- existing Markdown from every selected section, including source bullets,
+- the direct Markdown body of each target, including source bullets and
+  the existing draft on regeneration,
 - configured mode, target policy, research field, output language, and style,
 - and fixed instructions for the structured update proposal.
 
@@ -49,6 +47,22 @@ that isolated runtime under its own policy. It may send selected-section data to
 its configured provider, whose retention and privacy policy are outside this
 extension's control. Do not run it on confidential notes until that provider and
 policy are acceptable.
+
+Individual generation uses the heading at the cursor or the clicked CodeLens.
+Its input stops before the next user heading, including a child heading.
+The heading actions run local parsing when a Markdown document is opened.
+Rendering the actions does not run Codex. A CodeLens stores a random key and
+line number tied to the document instance and version. A stale action cannot
+silently switch to the current cursor. Action availability may change as the
+document or target policy changes.
+
+The missing-only batch filters out existing generated blocks before counting
+targets or preparing the prompt. A lock excludes that draft from generation,
+including an explicit refresh under `appendAlways`. The extension also checks
+the actual marker when building edits. Lock and unlock are local user edits
+to the opening comment. They do not invoke the CLI or force a save. A lock
+does not prevent manual edits or edits by other programs. Never use a lock
+as access control for confidential data.
 
 Declining data consent starts no generation process and changes no file. The
 Privacy Details action opens the `SECURITY.md` packaged with the installed
@@ -197,6 +211,15 @@ single workspace edit. When the review ends, only a diff tab whose two random
 preview URIs exactly match that review is closed; unrelated tabs and editor
 groups are not changed.
 
+Multi-heading selection occurs after the complete response has passed
+validation. It cannot retract data already sent to the provider. The picker
+selects existing edits by section ID and never supplies replacement text or
+ranges. The filtered document is revalidated and previewed before another
+explicit Apply decision. An older notification cannot approve a revised
+selection. Empty selections and picker dismissal retain the previous proposal.
+Apply submits only the reviewed subset and ends the entire review. Unselected
+proposals are discarded when the review ends.
+
 ## Progress and Cancellation
 
 Progress notifications use throttled, fixed stage names. Raw commands, paths,
@@ -225,7 +248,7 @@ Diagnostic logs are stored only in extension-owned global storage. They always
 contain bounded timestamps, process-start state, allowlisted phase/reason codes,
 counts, and truncation flags only when a process started. Prompts, model output,
 stdout, stderr, stack traces, paths, command arguments, headings, unknown error
-codes, and raw error messages are never written. Version 0.3.4 does not create
+codes, and raw error messages are never written. Version 0.4.0 does not create
 or append a log in the workspace; the removed workspace-log setting is ignored.
 
 - Log and notification strings are bounded.
@@ -235,6 +258,16 @@ or append a log in the workspace; the removed workspace-log setting is ignored.
 
 Review the diagnostic log before attaching it to an issue even though sensitive
 fields are excluded by design.
+
+## Public feedback
+
+**Report a Bug on GitHub** and **Request a Feature on GitHub** ask VS Code
+to open a public GitHub issue form. Its URL contains translated prompts and
+a title prefix. Bug reports also include the installed extension version.
+Neither command reads the active note, runs Codex, attaches logs, or submits
+an issue. GitHub receives the draft URL when the browser opens it. If opening
+fails, the extension writes the URL to the clipboard only when you choose
+**Copy issue link**. Use synthetic data in public reports.
 
 ## Reporting a Vulnerability
 

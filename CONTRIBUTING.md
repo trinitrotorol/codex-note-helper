@@ -29,11 +29,14 @@ The setup script verifies the pinned Node.js archive checksum before replacing
 ## Offline verification
 
 ```powershell
+npm test
 npm run verify
 npm run package:strict -- --out codex-note-helper-test.vsix
 ```
 
-`verify` checks every repository JavaScript file and runs the offline test suite.
+`npm test` runs only the offline `test/*.test.js` files. The VS Code drivers
+under `test/vscode/` require their own extension host. `verify` checks every
+repository JavaScript file and runs the same offline suite.
 `package:strict` runs the same prepublish gate and applies the repository's
 `.vscodeignore` denylist. It is not a file allowlist, so inspect the printed VSIX
 file list for unexpected files before installing it.

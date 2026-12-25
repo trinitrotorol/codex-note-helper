@@ -36,7 +36,7 @@ function collectLocalizationKeys(value, result = new Set()) {
   return result;
 }
 
-test("package manifest contributes the v0.3 commands without a conflicting keybinding", () => {
+test("package manifest contributes the v0.4 commands without a conflicting keybinding", () => {
   const manifest = readPackageJson();
   const commandItems = manifest.contributes.commands;
   const commands = commandItems.map((item) => item.command);
@@ -45,7 +45,10 @@ test("package manifest contributes the v0.3 commands without a conflicting keybi
   );
 
   assert.equal(manifest.name, "codex-note-helper");
-  assert.equal(manifest.version, "0.3.4");
+  assert.equal(manifest.version, "0.4.0");
+  const lockfile = readJson("package-lock.json");
+  assert.equal(lockfile.version, manifest.version);
+  assert.equal(lockfile.packages[""].version, manifest.version);
   assert.equal(manifest.displayName, "%extension.displayName%");
   assert.equal(manifest.l10n, "./l10n");
   assert.equal(manifest.icon, "media/icon.png");
@@ -78,6 +81,7 @@ test("package manifest contributes the v0.3 commands without a conflicting keybi
     "https://github.com/trinitrotorol/codex-note-helper#readme"
   );
   assert.deepEqual(manifest.activationEvents, [
+    "onLanguage:markdown",
     "onCommand:codexNoteHelper.listEmptyHeadings",
     "onCommand:codexNoteHelper.runSelfTest"
   ]);
@@ -85,21 +89,34 @@ test("package manifest contributes the v0.3 commands without a conflicting keybi
 
   assert.deepEqual(commands, [
     "codexNoteHelper.fillWithCodex",
+    "codexNoteHelper.generateCurrentHeading",
+    "codexNoteHelper.generateMissingHeadings",
+    "codexNoteHelper.toggleHeadingLock",
     "codexNoteHelper.cancelRun",
     "codexNoteHelper.reopenPendingReview",
     "codexNoteHelper.applyPendingReview",
+    "codexNoteHelper.selectReviewHeadings",
     "codexNoteHelper.discardPendingReview",
     "codexNoteHelper.listTargetHeadings",
     "codexNoteHelper.deleteFailureLog",
     "codexNoteHelper.setMode",
     "codexNoteHelper.setFillPolicy",
     "codexNoteHelper.runDiagnostics",
-    "codexNoteHelper.chooseCliSource"
+    "codexNoteHelper.chooseCliSource",
+    "codexNoteHelper.reportBug",
+    "codexNoteHelper.requestFeature"
   ]);
   assert.equal(commands.includes("codexNoteHelper.listEmptyHeadings"), false);
   assert.equal(commands.includes("codexNoteHelper.runSelfTest"), false);
   assert.equal(commands.includes("codexNoteHelper.openCodexRequest"), false);
   assert.deepEqual(paletteCommands, commands);
+  for (const name of ["reportBug", "requestFeature"]) {
+    const command = `codexNoteHelper.${name}`;
+    const definition = commandItems.find((item) => item.command === command);
+    const palette = manifest.contributes.menus.commandPalette.find((item) => item.command === command);
+    assert.equal(definition.enablement, undefined);
+    assert.equal(palette.when, undefined);
+  }
 
   const fillCommand = commandItems.find(
     (item) => item.command === "codexNoteHelper.fillWithCodex"
@@ -109,6 +126,18 @@ test("package manifest contributes the v0.3 commands without a conflicting keybi
   assert.match(fillCommand.enablement, /resourceScheme == file/);
   assert.match(fillCommand.enablement, /resourceScheme == vscode-remote/);
   assert.match(fillCommand.enablement, /isWorkspaceTrusted/);
+  for (const name of ["generateCurrentHeading", "generateMissingHeadings", "toggleHeadingLock"]) {
+    const command = `codexNoteHelper.${name}`;
+    const definition = commandItems.find((item) => item.command === command);
+    assert.equal(definition.enablement, fillCommand.enablement);
+    const palette = manifest.contributes.menus.commandPalette.find((item) => item.command === command);
+    assert.equal(palette.when, fillCommand.enablement);
+  }
+  const choose = (item) => item.command === "codexNoteHelper.selectReviewHeadings";
+  assert.equal(manifest.contributes.menus.commandPalette.find(choose).when,
+    "codexNoteHelper.hasMultiHeadingReview");
+  assert.equal(manifest.contributes.menus["editor/title"].find(choose).when,
+    "codexNoteHelper.activeEditorHasMultiHeadingReview && resourceScheme == codex-note-helper-preview");
   const cancelCommand = commandItems.find(
     (item) => item.command === "codexNoteHelper.cancelRun"
   );
@@ -168,7 +197,9 @@ test("package manifest runs syntax checks and tests before publication", () => {
     "utf8"
   );
 
-  assert.equal(manifest.scripts.test, "node --test");
+  // VS Code host drivers under test/vscode require an installed VSIX and a
+  // real editor. Running npm test must never auto-launch them.
+  assert.equal(manifest.scripts.test, 'node --test "test/*.test.js"');
   assert.equal(
     manifest.scripts["test:vscode"],
     "node test/vscode/run-vscode-tests.js"
@@ -333,6 +364,8 @@ test("package manifest exposes bounded and reviewable generation settings", () =
   );
   assert.equal(properties["codexNoteHelper.enableWebSearch"].default, false);
   assert.equal(properties["codexNoteHelper.showCodexProgress"].default, true);
+  assert.equal(properties["codexNoteHelper.showCodeLens"].default, true);
+  assert.equal(properties["codexNoteHelper.showCodeLens"].scope, "resource");
   assert.equal(
     properties["codexNoteHelper.allowBundledCodexFromOpenAIExtension"].default,
     false

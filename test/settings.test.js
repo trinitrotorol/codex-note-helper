@@ -17,6 +17,8 @@ test("validateOptions supplies safe defaults", () => {
   assert.equal(options.outputLanguage, "English");
   assert.equal(options.ignoreCodexUserConfiguration, true);
   assert.equal(options.showCodexProgress, true);
+  assert.equal(options.showCodeLens, true);
+  assert.equal(validateOptions({ showCodeLens: false }).showCodeLens, false);
   assert.equal(options.applySaveBehavior, "leaveUnsaved");
   assert.equal(options.showDiffAfterRun, undefined);
   assert.equal(options.logLevel, undefined);

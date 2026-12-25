@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.4.0
+
+- Open separate bug report and feature request drafts on GitHub from the
+  Command Palette. Review and submit them yourself. The commands do not
+  attach note content, diagnostics or file paths.
+- Generate or regenerate the heading at the cursor, including nested and
+  Setext headings. Markdown CodeLens actions are enabled by default and can
+  be hidden with `codexNoteHelper.showCodeLens`.
+- Skip existing drafts in `emptyOnly` and `emptyOrBulletsOnly` batches before
+  checking the target limit. **Generate Only Missing Drafts** also skips them
+  under `appendAlways`. The normal `appendAlways` batch still refreshes them.
+- Lock a hand-edited draft using an undoable change to its opening comment.
+  Locked drafts are excluded from every generation mode. Existing 0.3.x notes
+  need no migration. Unlock before returning a note to a 0.3.x client.
+- Choose headings by title and original line number in a pending review.
+  Preview and revise a subset without another Codex request, then explicitly
+  apply it in one undo step or discard the proposal.
+- Limit each prompt to the heading and its direct body. Exclude nested
+  sections and ownership comments. Recognize common delimited YAML metadata
+  at the top of a note so it does not receive heading actions.
+- Add English and Japanese commands, settings and guidance. Exercise the
+  installed VSIX with repeated headings, CodeLens, draft locks and partial
+  edits on the minimum and stable VS Code versions.
+
 ## 0.3.4
 
 - Replace the extension and Marketplace icon with a high-contrast, 256-pixel

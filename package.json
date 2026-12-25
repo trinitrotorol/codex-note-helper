@@ -2,7 +2,7 @@
   "name": "codex-note-helper",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "0.3.4",
+  "version": "0.4.0",
   "publisher": "trinitrotorol",
   "license": "MIT",
   "repository": {
@@ -55,7 +55,7 @@
     }
   },
   "scripts": {
-    "test": "node --test",
+    "test": "node --test \"test/*.test.js\"",
     "test:vscode": "node test/vscode/run-vscode-tests.js",
     "check:syntax": "node scripts/verify.js --syntax-only",
     "verify": "node scripts/verify.js",
@@ -79,6 +79,7 @@
   "main": "./extension.js",
   "l10n": "./l10n",
   "activationEvents": [
+    "onLanguage:markdown",
     "onCommand:codexNoteHelper.listEmptyHeadings",
     "onCommand:codexNoteHelper.runSelfTest"
   ],
@@ -87,6 +88,24 @@
       {
         "command": "codexNoteHelper.fillWithCodex",
         "title": "%commands.fillWithCodex.title%",
+        "category": "%commands.category%",
+        "enablement": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && (editorLangId == markdown || resourceExtname == .md)"
+      },
+      {
+        "command": "codexNoteHelper.generateCurrentHeading",
+        "title": "%commands.generateCurrentHeading.title%",
+        "category": "%commands.category%",
+        "enablement": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && (editorLangId == markdown || resourceExtname == .md)"
+      },
+      {
+        "command": "codexNoteHelper.generateMissingHeadings",
+        "title": "%commands.generateMissingHeadings.title%",
+        "category": "%commands.category%",
+        "enablement": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && (editorLangId == markdown || resourceExtname == .md)"
+      },
+      {
+        "command": "codexNoteHelper.toggleHeadingLock",
+        "title": "%commands.toggleHeadingLock.title%",
         "category": "%commands.category%",
         "enablement": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && (editorLangId == markdown || resourceExtname == .md)"
       },
@@ -106,6 +125,12 @@
         "title": "%commands.applyPendingReview.title%",
         "category": "%commands.category%",
         "icon": "$(check)"
+      },
+      {
+        "command": "codexNoteHelper.selectReviewHeadings",
+        "title": "%commands.selectReviewHeadings.title%",
+        "category": "%commands.category%",
+        "icon": "$(checklist)"
       },
       {
         "command": "codexNoteHelper.discardPendingReview",
@@ -143,12 +168,34 @@
         "command": "codexNoteHelper.chooseCliSource",
         "title": "%commands.chooseCliSource.title%",
         "category": "%commands.category%"
+      },
+      {
+        "command": "codexNoteHelper.reportBug",
+        "title": "%commands.reportBug.title%",
+        "category": "%commands.category%"
+      },
+      {
+        "command": "codexNoteHelper.requestFeature",
+        "title": "%commands.requestFeature.title%",
+        "category": "%commands.category%"
       }
     ],
     "menus": {
       "commandPalette": [
         {
           "command": "codexNoteHelper.fillWithCodex",
+          "when": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && (editorLangId == markdown || resourceExtname == .md)"
+        },
+        {
+          "command": "codexNoteHelper.generateCurrentHeading",
+          "when": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && (editorLangId == markdown || resourceExtname == .md)"
+        },
+        {
+          "command": "codexNoteHelper.generateMissingHeadings",
+          "when": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && (editorLangId == markdown || resourceExtname == .md)"
+        },
+        {
+          "command": "codexNoteHelper.toggleHeadingLock",
           "when": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && (editorLangId == markdown || resourceExtname == .md)"
         },
         {
@@ -161,6 +208,10 @@
         {
           "command": "codexNoteHelper.applyPendingReview",
           "when": "codexNoteHelper.hasPendingReview"
+        },
+        {
+          "command": "codexNoteHelper.selectReviewHeadings",
+          "when": "codexNoteHelper.hasMultiHeadingReview"
         },
         {
           "command": "codexNoteHelper.discardPendingReview",
@@ -184,9 +235,20 @@
         },
         {
           "command": "codexNoteHelper.chooseCliSource"
+        },
+        {
+          "command": "codexNoteHelper.reportBug"
+        },
+        {
+          "command": "codexNoteHelper.requestFeature"
         }
       ],
       "editor/title": [
+        {
+          "command": "codexNoteHelper.selectReviewHeadings",
+          "when": "codexNoteHelper.activeEditorHasMultiHeadingReview && resourceScheme == codex-note-helper-preview",
+          "group": "navigation@0"
+        },
         {
           "command": "codexNoteHelper.applyPendingReview",
           "when": "codexNoteHelper.activeEditorHasPendingReview && resourceScheme == codex-note-helper-preview",
@@ -377,6 +439,13 @@
           "markdownDescription": "%configuration.enableWebSearch.description%",
           "scope": "machine",
           "order": 90
+        },
+        "codexNoteHelper.showCodeLens": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "%configuration.showCodeLens.description%",
+          "scope": "resource",
+          "order": 95
         },
         "codexNoteHelper.showCodexProgress": {
           "type": "boolean",

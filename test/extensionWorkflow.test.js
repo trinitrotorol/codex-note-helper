@@ -73,7 +73,9 @@ function structuredStdout(markdown = "Generated paragraph.") {
       item: {
         type: "agent_message",
         text: JSON.stringify({
-          updates: [{ targetIndex: 0, markdown }],
+          updates: (Array.isArray(markdown) ? markdown : [markdown]).map(
+            (text, targetIndex) => ({ targetIndex, markdown: text })
+          ),
           warnings: []
         })
       }
@@ -134,10 +136,12 @@ function createWorkflowHarness(options = {}) {
   const contextKeys = new Map();
   const quickPickCalls = [];
   const statusBarItems = [];
+  const statusMessages = [];
   const quickPickSelections = [...(options.quickPickSelections || [])];
   const editorsByDocument = new Map();
   const reviewCountWaiters = [];
   let contentProvider;
+  let codeLensProvider;
   const document = createDocument(options.text, options.documentFsPath);
   const reviewStarted = createDeferred();
   const reviewDecision = createDeferred();
@@ -199,6 +203,7 @@ function createWorkflowHarness(options = {}) {
   function createEditor(targetDocument, viewColumn = 1) {
     const targetEditor = {
       document: targetDocument,
+      selection: { active: new Position(0, 0) },
       edit: async (callback, editOptions) => {
         const replacements = [];
         callback({
@@ -429,6 +434,32 @@ function createWorkflowHarness(options = {}) {
   }
 
   const vscodeMock = {
+    EventEmitter: class {
+      listeners = new Set();
+      event = (listener) => {
+        this.listeners.add(listener);
+        return { dispose: () => this.listeners.delete(listener) };
+      };
+      fire() { this.listeners.forEach((listener) => listener()); }
+      dispose() { this.listeners.clear(); }
+    },
+    CodeLens: class {
+      constructor(range, command) {
+        this.range = range;
+        this.command = command;
+      }
+    },
+    CancellationTokenSource: class {
+      token = { isCancellationRequested: false };
+      cancel() { this.token.isCancellationRequested = true; }
+      dispose() {}
+    },
+    languages: {
+      registerCodeLensProvider(_selector, provider) {
+        codeLensProvider = provider;
+        return { dispose() {} };
+      }
+    },
     ConfigurationTarget: { Global: 1, WorkspaceFolder: 3 },
     Position,
     ProgressLocation: { Notification: 15 },
@@ -462,6 +493,9 @@ function createWorkflowHarness(options = {}) {
         }
         if (id === "vscode.diff") {
           diffCalls.push(args);
+          if (options.failDiffNumber === diffCalls.length) {
+            throw new Error("Diff could not be shown");
+          }
         }
         if (id === "setContext") {
           contextKeys.set(args[0], args[1]);
@@ -483,6 +517,10 @@ function createWorkflowHarness(options = {}) {
     window: {
       activeTextEditor: editor,
       visibleTextEditors: [editor],
+      setStatusBarMessage(message) {
+        statusMessages.push(message);
+        return { dispose() {} };
+      },
       tabGroups: {
         get all() {
           return tabGroupsState;
@@ -562,12 +600,15 @@ function createWorkflowHarness(options = {}) {
           if (options.deferReview) {
             return reviewDecision.promise;
           }
+          if (options.reviewChoices) {
+            return options.reviewChoices[reviewCount - 1];
+          }
           if (options.reviewChoice === "dismiss") {
             return undefined;
           }
           return options.reviewChoice === "discard"
             ? actions.find((action) => action === "Discard")
-            : actions.find((action) => action === "Apply changes");
+            : actions.find((action) => action.startsWith("Apply "));
         }
         if (
           options.failSuccessNotification &&
@@ -604,13 +645,19 @@ function createWorkflowHarness(options = {}) {
         }
         return targetEditor;
       },
-      async showQuickPick(items, quickPickOptions) {
-        quickPickCalls.push({ items, options: quickPickOptions });
+      async showQuickPick(items, quickPickOptions, token) {
+        quickPickCalls.push({ items, options: quickPickOptions, token });
         const selection = quickPickSelections.length
           ? quickPickSelections.shift()
           : options.quickPickValue;
         if (!selection) {
           return undefined;
+        }
+        if (typeof selection === "function") {
+          return selection(items);
+        }
+        if (Array.isArray(selection)) {
+          return selection.map((index) => items[index]);
         }
         return items.find(
           (item) => item.value === selection || item.label === selection
@@ -648,7 +695,7 @@ function createWorkflowHarness(options = {}) {
     ["approvedExecutableFingerprints", [EXECUTABLE_KEY]]
   ]);
   const context = {
-    extension: { packageJSON: { version: "0.3.4" } },
+    extension: { packageJSON: require("../package.json") },
     extensionUri: createUri({
       scheme: "file",
       path: "/extension",
@@ -822,6 +869,13 @@ function createWorkflowHarness(options = {}) {
       closeSourceDocument();
     },
     commands,
+    codeLensProvider,
+    lenses(target = document) {
+      return codeLensProvider.provideCodeLenses(target, { isCancellationRequested: false });
+    },
+    click(lens) {
+      return vscodeMock.commands.executeCommand(lens.command.command, ...lens.command.arguments);
+    },
     closedTabCalls,
     configUpdates,
     configValues,
@@ -885,6 +939,7 @@ function createWorkflowHarness(options = {}) {
     },
     showTextDocumentCalls,
     statusBarItems,
+    statusMessages,
     vscode: vscodeMock,
     warningMessages,
     waitForReviewCount(count) {
@@ -912,6 +967,377 @@ async function withHarness(options, operation) {
     await harness.dispose();
   }
 }
+
+function runCommand(harness, name, ...args) {
+  return harness.vscode.commands.executeCommand(`codexNoteHelper.${name}`, ...args);
+}
+
+test("feedback commands open distinct, editable GitHub drafts without reading the note or invoking Codex", async () => {
+  await withHarness({ text: "# Confidential note\n\nprivate contents" }, async (h) => {
+    const links = [];
+    h.vscode.Uri.parse = (value) => new URL(value);
+    h.vscode.env.openExternal = async (uri) => {
+      links.push(uri);
+      return true;
+    };
+    h.document.getText = () => assert.fail("Feedback must not read a document");
+    const untrusted = { url: "https://example.invalid", title: "private title", body: "private data" };
+    await runCommand(h, "reportBug", untrusted);
+    h.focusEditor(undefined);
+    await runCommand(h, "requestFeature", untrusted);
+
+    assert.equal(links.length, 2);
+    for (const uri of links) {
+      assert.equal(uri.origin + uri.pathname, "https://github.com/trinitrotorol/codex-note-helper/issues/new");
+      assert.equal(uri.hash, "");
+      assert.deepEqual([...uri.searchParams.keys()], ["title", "body"]);
+      const body = uri.searchParams.get("body");
+      assert.match(body, /This issue will be public/u);
+      assert.match(body, /SECURITY\.md/u);
+      assert.doesNotMatch(decodeURIComponent(uri.href), /private|Confidential|example\.invalid|example\.md|codex\.exe|extension-storage/u);
+    }
+    const [bug, feature] = links.map((link) => link.searchParams);
+    assert.equal(bug.get("title").trim(), "[Bug]");
+    assert.ok(bug.get("body").includes(`Codex Note Helper ${require("../package.json").version}`));
+    assert.match(bug.get("body"), /Steps to reproduce.*\n1\. .*Expected behavior.*Actual behavior/su);
+    assert.equal(feature.get("title").trim(), "[Feature request]");
+    assert.match(feature.get("body"), /What are you trying to do.*How should the feature work/su);
+    assert.doesNotMatch(feature.get("body"), /Steps to reproduce|Codex CLI/u);
+    assert.deepEqual(h.errorMessages, []);
+    assert.deepEqual(h.resolverCalls, []);
+    assert.deepEqual(h.runProcessCalls, []);
+    assert.deepEqual(h.workspaceEditCalls, []);
+    assert.deepEqual(h.failureLogs, []);
+  });
+});
+
+test("Japanese feedback drafts keep their localized titles, prompts and line breaks", async () => {
+  await withHarness({}, async (h) => {
+    const catalog = require("../l10n/bundle.l10n.ja.json");
+    h.vscode.l10n.t = (message, ...args) => translate(catalog[message] || message, ...args);
+    const links = [];
+    h.vscode.env.openExternal = async (uri) => {
+      links.push(new URL(uri.path).searchParams);
+      return true;
+    };
+    await runCommand(h, "reportBug");
+    await runCommand(h, "requestFeature");
+    const [bug, feature] = links;
+    assert.equal(bug.get("title").trim(), "[不具合]");
+    assert.match(bug.get("body"), /公開されます。.*再現手順\*\*\n1\. .*期待した動作.*実際の動作/su);
+    assert.equal(feature.get("title").trim(), "[機能要望]");
+    assert.match(feature.get("body"), /公開されます。.*困っていますか？.*便利ですか？/su);
+  });
+});
+
+test("a declined browser launch never overwrites the clipboard on dismissal", async () => {
+  await withHarness({}, async (h) => {
+    const writes = [];
+    h.vscode.env.openExternal = async () => false;
+    h.vscode.env.clipboard = { writeText: async (value) => writes.push(value) };
+    await runCommand(h, "requestFeature");
+    assert.equal(h.errorMessages.length, 1);
+    assert.deepEqual(h.errorMessages[0].actions, ["Copy issue link"]);
+    assert.deepEqual(writes, []);
+  });
+});
+
+test("feedback can copy the original link on request and handles clipboard errors privately", async () => {
+  await withHarness({ errorChoice: "Copy issue link" }, async (h) => {
+    let target;
+    const writes = [];
+    h.vscode.env.openExternal = async (uri) => {
+      target = uri.path;
+      throw new Error("sensitive opener detail");
+    };
+    h.vscode.env.clipboard = { writeText: async (value) => writes.push(value) };
+    await runCommand(h, "reportBug");
+    assert.deepEqual(writes, [target]);
+    assert.equal(new URL(target).searchParams.get("title").trim(), "[Bug]");
+    assert.deepEqual(h.statusMessages, ["GitHub issue link copied."]);
+    h.vscode.env.clipboard.writeText = async () => { throw new Error("sensitive clipboard detail"); };
+    await runCommand(h, "requestFeature");
+    assert.ok(h.errorMessages.at(-1).message.includes(require("../package.json").bugs.url));
+    assert.doesNotMatch(JSON.stringify(h.errorMessages), /sensitive/u);
+    assert.equal(h.statusMessages.length, 1);
+    assert.deepEqual(h.failureLogs, []);
+  });
+});
+
+function generationTargets(harness, index = 0) {
+  const prompt = harness.runProcessCalls[index].input;
+  return JSON.parse(prompt.slice(prompt.lastIndexOf("\n") + 1)).targets;
+}
+
+test("a lens targets a duplicate heading, then locks and unlocks the edited draft locally", async () => {
+  await withHarness({ text: "# Parent\n\n## Item\n\n## Item\n\n# Other\n" }, async (h) => {
+    const actions = () => h.lenses().filter((item) => item.range.start.line === 4);
+    const [lens] = actions();
+    assert.equal(lens.command.title, "Generate with Codex");
+    assert.doesNotMatch(JSON.stringify(lens.command.arguments), /Item|example.md|Parent/u);
+    await h.click(lens);
+    assert.equal(h.runProcessCalls.length, 1);
+    assert.deepEqual(generationTargets(h), [{ targetIndex: 0, title: "Item", existingMarkdown: "\n" }]);
+    assert.match(h.runProcessCalls[0].input, /heading at level 2 or above/u);
+    assert.match(h.document.getText(), /## Item\n\n## Item\n\n<!--/u);
+    assert.equal(h.configUpdates.length, 0);
+    h.changeDocument(h.document.getText().replace("Generated paragraph.", "Edited by hand."));
+    const edited = h.document.getText();
+    assert.deepEqual(actions().map((item) => item.command.title), ["Regenerate", "Lock draft"]);
+    await h.click(actions()[1]);
+    assert.deepEqual(actions().map((item) => item.command.title), ["Unlock draft"]);
+    assert.equal(h.document.getText().replace(" locked -->", " -->"), edited);
+    h.editor.selection.active.line = 7;
+    await runCommand(h, "generateCurrentHeading");
+    assert.equal(h.runProcessCalls.length, 1);
+    assert.equal(h.saveCalls.length, 0);
+    await runCommand(h, "toggleHeadingLock");
+    assert.equal(h.document.getText(), edited);
+    assert.deepEqual(h.statusMessages, ["Codex draft locked.", "Codex draft unlocked."]);
+    await runCommand(h, "generateCurrentHeading");
+    assert.equal(h.runProcessCalls.length, 2);
+    assert.match(generationTargets(h, 1)[0].existingMarkdown, /Edited by hand\./u);
+    assert.doesNotMatch(h.runProcessCalls[1].input, /heading-[0-9a-f]{64}|# Other/u);
+    assert.doesNotMatch(h.document.getText(), /Edited by hand\./u);
+    assert.equal(h.diffCalls.length, 2);
+    assert.equal(h.document.getText().match(/generated:start/gu).length, 1);
+  });
+});
+
+test("stale lenses cannot follow a tab switch, reopened URI or document edit", async () => {
+  await withHarness({ text: "# Original" }, async (h) => {
+    const [lens] = h.lenses();
+    const second = h.addDocument("# Second");
+    h.focusEditor(second.editor);
+    await h.click(lens);
+    const reopened = h.addDocument("# Original", h.document.uri.fsPath, h.document.uri.path);
+    h.focusEditor(reopened.editor);
+    h.lenses(reopened.document);
+    await h.click(lens);
+    h.focusEditor(h.editor);
+    h.changeDocument("# Changed");
+    await h.click(lens);
+    assert.equal(h.warningMessages.length, 3);
+    assert.equal(h.resolverCalls.length, 0);
+    assert.equal(h.editCalls.length, 0);
+  });
+});
+
+test("heading actions honor trust, scheme, input bounds, malformed notes and lens setting", async () => {
+  await withHarness({ text: "# Test" }, async (h) => {
+    assert.equal(h.lenses().length, 1);
+    h.workspace.isTrusted = false;
+    assert.deepEqual(h.lenses(), []);
+    await runCommand(h, "generateCurrentHeading");
+    await runCommand(h, "toggleHeadingLock");
+    h.workspace.isTrusted = true;
+    h.document.uri.scheme = "git";
+    assert.deepEqual(h.lenses(), []);
+    await runCommand(h, "generateMissingHeadings");
+    h.document.uri.scheme = "vscode-remote";
+    assert.equal(h.lenses().length, 1);
+    assert.deepEqual(h.codeLensProvider.provideCodeLenses(h.document, { isCancellationRequested: true }), []);
+    h.changeConfiguration("maxInputCharacters", 1000);
+    h.changeDocument("# Title\n" + " ".repeat(1000));
+    assert.deepEqual(h.lenses(), []);
+    h.changeDocument("# Test\n```");
+    assert.deepEqual(h.lenses(), []);
+    assert.equal(h.failureLogs.length, 0);
+    h.changeDocument("# Test");
+    h.changeConfiguration("maxInputCharacters", 100000);
+    h.changeConfiguration("showCodeLens", false);
+    assert.deepEqual(h.lenses(), []);
+    assert.equal(h.runProcessCalls.length, 0);
+    await runCommand(h, "generateCurrentHeading");
+    assert.equal(h.runProcessCalls.length, 1);
+  });
+});
+
+test("cursor and batch skip ineligible headings before CLI resolution", async () => {
+  await withHarness({ text: "Preamble\n\n# Human\nKeep this." }, async (h) => {
+    await runCommand(h, "generateCurrentHeading");
+    h.editor.selection.active.line = 3;
+    await runCommand(h, "generateCurrentHeading");
+    await runCommand(h, "toggleHeadingLock");
+    await runCommand(h, "generateMissingHeadings");
+    assert.equal(h.resolverCalls.length, 0);
+    assert.equal(h.editCalls.length, 0);
+    assert.equal(h.informationMessages.length, 4);
+  });
+});
+
+test("prior drafts never consume the default batch limit or the missing-only prompt", async () => {
+  const parser = require("../lib/noteParser");
+  const original = "# Existing\n\n".repeat(25);
+  const targets = parser.findTargetHeadingSections(original);
+  const filled = parser.applyGeneratedSectionUpdates(original, targets,
+    targets.map(({ id }) => ({ id, content: "Private previous draft" }))).text;
+  for (const [command, fillPolicy] of [
+    ["fillWithCodex", "emptyOnly"], ["generateMissingHeadings", "appendAlways"]
+  ]) {
+    await withHarness({ text: filled + "\n# Added\n", configuration: { fillPolicy } }, async (h) => {
+      await runCommand(h, command);
+      assert.equal(h.runProcessCalls.length, 1);
+      assert.deepEqual(generationTargets(h).map((item) => item.title), ["Added"]);
+      assert.doesNotMatch(h.runProcessCalls[0].input, /Private previous draft|Existing/u);
+      assert.ok(h.document.getText().startsWith(filled));
+      await runCommand(h, command);
+      assert.equal(h.runProcessCalls.length, 1);
+      assert.equal(h.editCalls.length, 1);
+    });
+  }
+});
+
+const MULTI_DRAFT = {
+  text: "# Same\n\n# Same\n\n# Last\n",
+  markdown: ["First draft", "Second draft", "Last draft"],
+  reviewChoice: "dismiss"
+};
+
+test("partial Apply previews only checked duplicate headings, saves once and ignores stale toasts", async () => {
+  const oldToast = createDeferred();
+  await withHarness({
+    ...MULTI_DRAFT,
+    reviewChoices: [oldToast.promise, undefined],
+    configuration: { applySaveBehavior: "saveIfCleanBeforeApply" },
+    quickPickSelections: [[1]]
+  }, async (h) => {
+    const pending = runCommand(h, "fillWithCodex");
+    await settleWithin(h.reviewStarted);
+    const [firstLeft, firstRight] = h.diffCalls[0];
+    const previousTab = { input: { original: firstLeft, modified: firstRight } };
+    h.setTabGroups([{ viewColumn: 3, tabs: [previousTab] }]);
+    const preview = (uri) => h.contentProvider.provideTextDocumentContent(uri);
+    assert.match(preview(firstRight), /First draft[\s\S]*Second draft[\s\S]*Last draft/u);
+    assert.equal(h.contextKeys.get("codexNoteHelper.activeEditorHasMultiHeadingReview"), true);
+    await runCommand(h, "toggleHeadingLock");
+    assert.equal(h.editCalls.length, 0);
+    await runCommand(h, "selectReviewHeadings", firstRight);
+    await settleWithin(h.waitForReviewCount(2));
+    const [left, right, title] = h.diffCalls[1];
+    assert.equal(h.diffCalls[1][3].viewColumn, 3);
+    assert.deepEqual(h.closedTabCalls[0].tabs, [previousTab]);
+    assert.equal(preview(firstLeft), "");
+    assert.equal(preview(firstRight), "");
+    assert.equal(preview(left), MULTI_DRAFT.text);
+    assert.match(title, /1 of 3/u);
+    const reviewed = preview(right);
+    assert.match(reviewed, /^# Same\n\n# Same\n\n<!--[\s\S]*Second draft/u);
+    assert.doesNotMatch(reviewed, /First draft|Last draft/u);
+    const [picker] = h.quickPickCalls;
+    assert.equal(picker.options.canPickMany, true);
+    assert.deepEqual(picker.items.map(item => item.description), ["line 1", "line 3", "line 5"]);
+    assert.ok(picker.items.every(item => item.picked));
+    oldToast.resolve("Apply 3 of 3");
+    await new Promise((resolve) => setImmediate(resolve));
+    await runCommand(h, "applyPendingReview", firstRight);
+    assert.equal(h.editCalls.length, 0);
+    assert.equal(h.document.getText(), MULTI_DRAFT.text);
+    await runCommand(h, "reopenPendingReview", right);
+    assert.equal(h.diffCalls.at(-1)[1], right);
+    await runCommand(h, "applyPendingReview", left);
+    await settleWithin(pending);
+    assert.equal(h.document.getText(), reviewed);
+    assert.equal(h.editCalls.length, 1);
+    assert.equal(h.editCalls[0].replacements.length, 1);
+    assert.equal(h.runProcessCalls.length, 1);
+    assert.equal(h.saveCalls.length, 1);
+    assert.ok(h.informationMessages.some(({ message }) =>
+      message.startsWith("Applied 1 generated section") && message.includes("note is saved")));
+    assert.equal(preview(right), "");
+    assert.equal(h.contextKeys.get("codexNoteHelper.hasMultiHeadingReview"), false);
+    assert.equal(h.errorMessages.length, 0);
+  });
+});
+
+test("a pending selection can be revised, dismissed or cleared without losing any proposals", async () => {
+  await withHarness({
+    ...MULTI_DRAFT,
+    reviewChoices: ["Choose headings…"],
+    quickPickSelections: [[1], undefined, [], [2, 0]]
+  }, async (h) => {
+    const pending = runCommand(h, "fillWithCodex");
+    await settleWithin(h.waitForReviewCount(2));
+    assert.equal(h.diffCalls.length, 2);
+    for (const expectedCount of [3, 4, 5]) {
+      await runCommand(h, "selectReviewHeadings");
+      await settleWithin(h.waitForReviewCount(expectedCount));
+      const items = h.quickPickCalls.at(-1).items;
+      assert.deepEqual(items.map(item => item.picked), [false, true, false]);
+      assert.equal(h.editCalls.length, 0);
+    }
+    assert.equal(h.diffCalls.length, 3);
+    const updated = h.contentProvider.provideTextDocumentContent(h.diffCalls.at(-1)[1]);
+    assert.match(updated, /First draft[\s\S]*Last draft/u);
+    assert.doesNotMatch(updated, /Second draft/u);
+    await runCommand(h, "discardPendingReview");
+    await settleWithin(pending);
+    assert.equal(h.document.getText(), MULTI_DRAFT.text);
+    assert.equal(h.runProcessCalls.length, 1);
+    assert.equal(h.contentProvider.entries.size, 0);
+  });
+});
+
+test("change, close or cancellation during selection removes the preview and cancels the picker", async () => {
+  for (const operation of ["change", "close", "cancel"]) {
+    const picker = createDeferred();
+    await withHarness({ ...MULTI_DRAFT, quickPickSelections: [() => picker.promise] }, async (h) => {
+      const pending = runCommand(h, "fillWithCodex");
+      await settleWithin(h.reviewStarted);
+      await runCommand(h, "selectReviewHeadings");
+      await waitForCondition(() => h.quickPickCalls.length === 1);
+      if (operation === "change") h.changeDocument();
+      if (operation === "close") h.closeDocument();
+      if (operation === "cancel") await runCommand(h, "cancelRun");
+      await settleWithin(pending);
+      assert.equal(h.quickPickCalls[0].token.isCancellationRequested, true);
+      picker.resolve([h.quickPickCalls[0].items[0]]);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(h.editCalls.length, 0);
+      assert.equal(h.contentProvider.entries.size, 0);
+      assert.equal(h.contextKeys.get("codexNoteHelper.hasPendingReview"), false);
+    });
+  }
+});
+
+test("a failed selection preview retains the previous diff without any automatic edits", async () => {
+  await withHarness({ ...MULTI_DRAFT, failDiffNumber: 2, quickPickSelections: [[2]] }, async (h) => {
+    const pending = runCommand(h, "fillWithCodex");
+    await settleWithin(h.reviewStarted);
+    await runCommand(h, "selectReviewHeadings");
+    await settleWithin(h.waitForReviewCount(2));
+    assert.equal(h.errorMessages.length, 1);
+    assert.equal(h.contentProvider.entries.size, 2);
+    assert.equal(h.contentProvider.provideTextDocumentContent(h.diffCalls[1][1]), "");
+    await runCommand(h, "reopenPendingReview");
+    assert.equal(h.diffCalls.at(-1)[1], h.diffCalls[0][1]);
+    await runCommand(h, "discardPendingReview");
+    await settleWithin(pending);
+    assert.equal(h.contentProvider.entries.size, 0);
+    assert.equal(h.editCalls.length, 0);
+  });
+});
+
+test("partial Apply can be retried without expanding the selection or regenerating", async () => {
+  await withHarness({
+    ...MULTI_DRAFT,
+    quickPickSelections: [[2, 0]],
+    reviewChoices: ["Choose headings…", "Apply 2 of 3"],
+    workspaceApplyEditResults: [false, true]
+  }, async (h) => {
+    const pending = runCommand(h, "generateMissingHeadings");
+    await waitForCondition(() => h.errorMessages.length === 1);
+    assert.equal(h.document.getText(), MULTI_DRAFT.text);
+    await runCommand(h, "applyPendingReview");
+    await settleWithin(pending);
+    assert.equal(h.runProcessCalls.length, 1);
+    assert.equal(h.editCalls.length, 2);
+    assert.ok(h.editCalls.every((call) => call.replacements.length === 2));
+    assert.match(h.document.getText(), /First draft[\s\S]*Last draft/u);
+    assert.doesNotMatch(h.document.getText(), /Second draft/u);
+    assert.ok(h.informationMessages.some(({ message }) => message.startsWith("Applied 2")));
+  });
+});
 
 test("public fill command previews a diff and applies only validated target ranges", async () => {
   await withHarness({}, async (harness) => {

@@ -26,6 +26,17 @@ function createUri(parts) {
 test("extension entry point activates and registers every command", async () => {
   const commands = new Map();
   const vscodeMock = {
+    EventEmitter: class { dispose() {} },
+    languages: {
+      registerCodeLensProvider(selector, provider) {
+        assert.deepEqual(selector, [
+          { language: "markdown", scheme: "file" },
+          { language: "markdown", scheme: "vscode-remote" }
+        ]);
+        assert.equal(typeof provider.provideCodeLenses, "function");
+        return { dispose() {} };
+      }
+    },
     ConfigurationTarget: { Global: 1, WorkspaceFolder: 3 },
     ProgressLocation: { Notification: 15 },
     StatusBarAlignment: { Right: 2 },
@@ -97,7 +108,7 @@ test("extension entry point activates and registers every command", async () => 
     }
   };
   const context = {
-    extension: { packageJSON: { version: "0.3.4" } },
+    extension: { packageJSON: require("../package.json") },
     globalState: { get: () => 0, update: async () => undefined },
     globalStorageUri: createUri({
       scheme: "file",
@@ -127,13 +138,19 @@ test("extension entry point activates and registers every command", async () => 
       "codexNoteHelper.deleteFailureLog",
       "codexNoteHelper.discardPendingReview",
       "codexNoteHelper.fillWithCodex",
+      "codexNoteHelper.generateCurrentHeading",
+      "codexNoteHelper.generateMissingHeadings",
       "codexNoteHelper.listEmptyHeadings",
       "codexNoteHelper.listTargetHeadings",
       "codexNoteHelper.reopenPendingReview",
+      "codexNoteHelper.reportBug",
+      "codexNoteHelper.requestFeature",
       "codexNoteHelper.runDiagnostics",
       "codexNoteHelper.runSelfTest",
+      "codexNoteHelper.selectReviewHeadings",
       "codexNoteHelper.setFillPolicy",
-      "codexNoteHelper.setMode"
+      "codexNoteHelper.setMode",
+      "codexNoteHelper.toggleHeadingLock"
     ]);
     await extension.deactivate();
   } finally {

@@ -9,7 +9,9 @@ const vscode = require("vscode");
 const { probeCodexCli } = require("./lib/cliProbe");
 const { isDocumentSnapshotCurrent } = require("./lib/documentSafety");
 const { resolveCodexExecutable } = require("./lib/executableResolver");
+const { openFeedback } = require("./lib/feedback");
 const { buildOutputSchema, parseGeneratedUpdates } = require("./lib/generation");
+const { createHeadingActions } = require("./lib/headingActions");
 const {
   appendFailureLog,
   deleteFailureLog,
@@ -18,7 +20,11 @@ const {
 const {
   applyGeneratedSectionUpdates,
   buildCodexExecPrompt,
-  findTargetHeadingSections
+  findTargetHeadingSections,
+  getHeadingStates,
+  headingAtLine,
+  selectHeadingUpdates,
+  toggleHeadingLock
 } = require("./lib/noteParser");
 const {
   assertCodexEventPolicy,
@@ -48,6 +54,8 @@ let extensionContext;
 let diagnosticsChannel;
 let previewProvider;
 let reviewStatusBarItem;
+let headingActions;
+const pendingLockEdits = new Set();
 const activeRuns = new Map();
 let activeDiagnostics;
 let activeCliSourceSelection;
@@ -371,6 +379,14 @@ function updatePendingReviewUi() {
       : undefined;
   setContextSafely("codexNoteHelper.hasPendingReview", reviews.length > 0);
   setContextSafely(
+    "codexNoteHelper.hasMultiHeadingReview",
+    reviews.some((state) => state.review.canChoose)
+  );
+  setContextSafely(
+    "codexNoteHelper.activeEditorHasMultiHeadingReview",
+    reviews.some((state) => state.review.canChoose && reviewMatchesResource(state, activeResource))
+  );
+  setContextSafely(
     "codexNoteHelper.activeEditorHasPendingReview",
     reviews.some((state) => reviewMatchesResource(state, activeResource))
   );
@@ -408,6 +424,7 @@ function getConfiguration(document) {
       false
     ),
     enableWebSearch: config.get("enableWebSearch", false),
+    showCodeLens: config.get("showCodeLens", true),
     showCodexProgress: config.get("showCodexProgress", true),
     timeoutSeconds: config.get("timeoutSeconds", 300),
     maxTargetHeadings: config.get("maxTargetHeadings", 25),
@@ -1070,13 +1087,28 @@ async function executeWithProgress(title, options, controller, operation) {
   );
 }
 
-async function showGeneratedDiff(preview, documentLabel) {
+function isPreviewTab(tab, preview) {
+  return Boolean(
+    preview &&
+    sameUri(tab?.input?.original, preview.originalUri) &&
+    sameUri(tab?.input?.modified, preview.proposedUri)
+  );
+}
+
+async function showGeneratedDiff(preview, documentLabel, previous = preview) {
+  // Replacing an open diff with ViewColumn.Beside would split the workbench
+  // again for every change to the checklist.
+  const group = vscode.window.tabGroups?.all?.find((candidate) =>
+    candidate.tabs.some((tab) => isPreviewTab(tab, previous))
+  );
   await vscode.commands.executeCommand(
     "vscode.diff",
     preview.originalUri,
     preview.proposedUri,
-    t("Codex Note Helper: Review generated changes for {0}", documentLabel),
-    { preview: true, viewColumn: vscode.ViewColumn.Beside }
+    preview.total > 1
+      ? t("Codex Note Helper: Review {0} of {1} headings in {2}", preview.count, preview.total, documentLabel)
+      : t("Codex Note Helper: Review generated changes for {0}", documentLabel),
+    { preview: true, viewColumn: group?.viewColumn ?? vscode.ViewColumn.Beside }
   );
 }
 
@@ -1103,13 +1135,7 @@ async function closeGeneratedDiff(preview) {
   const tabs = tabGroups.all.flatMap((group) =>
     Array.isArray(group && group.tabs) ? group.tabs : []
   );
-  const ownedTabs = tabs.filter((tab) => {
-    const input = tab && tab.input;
-    if (!input || !sameUri(input.original, preview.originalUri)) {
-      return false;
-    }
-    return sameUri(input.modified, preview.proposedUri);
-  });
+  const ownedTabs = tabs.filter((tab) => isPreviewTab(tab, preview));
   if (ownedTabs.length === 0) {
     return;
   }
@@ -1123,18 +1149,78 @@ async function closeGeneratedDiff(preview) {
   }
 }
 
-async function openGeneratedDiff(originalText, proposedText, documentLabel) {
+async function openGeneratedDiff(originalText, application, documentLabel, total, previous) {
   const preview = {
     originalUri: previewProvider.add("before", originalText),
-    proposedUri: previewProvider.add("after", proposedText)
+    proposedUri: previewProvider.add("after", application.text),
+    count: application.updatedCount,
+    total
   };
   try {
-    await showGeneratedDiff(preview, documentLabel);
+    await showGeneratedDiff(preview, documentLabel, previous);
     return preview;
   } catch (error) {
     previewProvider.remove(preview.originalUri);
     previewProvider.remove(preview.proposedUri);
     throw error;
+  }
+}
+
+async function disposePreview(preview) {
+  try {
+    await closeGeneratedDiff(preview);
+  } finally {
+    previewProvider.remove(preview.originalUri);
+    previewProvider.remove(preview.proposedUri);
+  }
+}
+
+function headingLabel(title) {
+  return String(title)
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, " ")
+    .replace(/\$\(/gu, "＄(")
+    .trim().slice(0, 160) || t("Untitled heading");
+}
+
+async function chooseReviewHeadings(originalText, all, current, signal) {
+  const selected = new Set(current.edits.map((edit) => edit.heading.id));
+  const items = all.edits.map(({ heading }) => ({
+    label: headingLabel(heading.title),
+    description: t("line {0}", heading.lineNumber),
+    id: heading.id,
+    picked: selected.has(heading.id)
+  }));
+  const cancellation = new vscode.CancellationTokenSource();
+  const cancel = () => cancellation.cancel();
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    throwIfAborted(signal);
+    const picked = await raceWithAbort(
+      vscode.window.showQuickPick(items, {
+        canPickMany: true,
+        matchOnDescription: true,
+        title: t("Choose headings to review"),
+        placeHolder: t("Check the headings to keep. Enter previews the selection without applying it.")
+      }, cancellation.token),
+      signal
+    );
+    throwIfAborted(signal);
+    if (!picked) {
+      return current;
+    }
+    if (!picked.length) {
+      vscode.window.showInformationMessage(
+        t("No headings selected. The previous diff is still pending.")
+      );
+      return current;
+    }
+    if (picked.length === selected.size && picked.every(({ id }) => selected.has(id))) {
+      return current;
+    }
+    return selectHeadingUpdates(originalText, all, picked.map(({ id }) => id));
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    cancellation.dispose();
   }
 }
 
@@ -1145,14 +1231,14 @@ async function requestApply({
   onPhase,
   originalText,
   originalVersion,
-  proposedText,
   signal,
   state,
   warnings
 }) {
+  let current = application;
   let preview;
   try {
-    preview = await openGeneratedDiff(originalText, proposedText, documentLabel);
+    preview = await openGeneratedDiff(originalText, current, documentLabel, application.updatedCount);
   } catch (_error) {
     throw makeError(
       "The generated diff could not be opened.",
@@ -1162,6 +1248,7 @@ async function requestApply({
   }
 
   const review = {
+    canChoose: application.updatedCount > 1,
     decision: undefined,
     document,
     originalText,
@@ -1190,7 +1277,7 @@ async function requestApply({
   review.arm();
   setContextSafely("codexNoteHelper.reviewReady", true);
 
-  const applyLabel = t("Apply changes");
+  const chooseLabel = t("Choose headings…");
   const discardLabel = t("Discard");
   const warningText = warnings.length
     ? `\n\n${t("Codex warnings:")}\n${warnings
@@ -1204,19 +1291,30 @@ async function requestApply({
       )
     );
   };
-  try {
+  function notify() {
+    const decision = review.decision;
+    const applyLabel = review.canChoose
+      ? t("Apply {0} of {1}", current.updatedCount, application.updatedCount)
+      : t("Apply changes");
     try {
       Promise.resolve(
         vscode.window.showInformationMessage(
           t("Review the generated update for '{0}' before applying it.", documentLabel) +
             warningText,
           applyLabel,
+          ...(review.canChoose ? [chooseLabel] : []),
           discardLabel
         )
       )
         .then((choice) => {
+          // A toast from a previous selection must never approve a newer diff.
+          if (review.decision !== decision) {
+            return;
+          }
           if (choice === applyLabel) {
             review.settle(true);
+          } else if (choice === chooseLabel && review.canChoose) {
+            review.settle("choose");
           } else if (choice === discardLabel) {
             review.settle(false);
           }
@@ -1226,21 +1324,53 @@ async function requestApply({
     } catch (_error) {
       reportNotificationFailure();
     }
+  }
+  try {
+    notify();
     while (true) {
       const shouldApply = await raceWithAbort(review.decision, signal);
       throwIfAborted(signal);
+      if (shouldApply === "choose") {
+        try {
+          const selected = await chooseReviewHeadings(originalText, application, current, signal);
+          assertDocumentSnapshot(document, originalVersion, originalText);
+          throwIfAborted(signal);
+          if (selected !== current) {
+            // Keep the old proposal usable if opening the new diff fails.
+            const previous = review.preview;
+            const next = await openGeneratedDiff(
+              originalText, selected, documentLabel, application.updatedCount, previous
+            );
+            review.preview = next;
+            current = selected;
+            await disposePreview(previous);
+          }
+        } catch (_error) {
+          throwIfAborted(signal);
+          assertDocumentSnapshot(document, originalVersion, originalText);
+          vscode.window.showErrorMessage(
+            t("Could not preview the selection. The previous diff is still pending.")
+          );
+        }
+        throwIfAborted(signal);
+        assertDocumentSnapshot(document, originalVersion, originalText);
+        review.arm();
+        notify();
+        continue;
+      }
       if (!shouldApply) {
         return false;
       }
       onPhase("applying");
       try {
-        return await applyProposedEdits(
+        const result = await applyProposedEdits(
           document,
           originalText,
           originalVersion,
-          application,
+          current,
           getApplySaveBehavior(document)
         );
+        return { ...result, application: current };
       } catch (error) {
         if (!error || error.reviewRecoverable !== true) {
           throw error;
@@ -1268,9 +1398,7 @@ async function requestApply({
       state.review = undefined;
     }
     updatePendingReviewUi();
-    await closeGeneratedDiff(preview);
-    previewProvider.remove(preview.originalUri);
-    previewProvider.remove(preview.proposedUri);
+    await disposePreview(review.preview);
   }
 }
 
@@ -1472,7 +1600,9 @@ async function runGenerationWorkflow(
   documentLabel,
   onTargetCount,
   onPhase,
-  state
+  state,
+  scope,
+  line
 ) {
   const { document } = editor;
   let options;
@@ -1494,17 +1624,38 @@ async function runGenerationWorkflow(
 
   let targetSections;
   try {
-    targetSections = findTargetHeadingSections(
-      originalText,
-      options.headingLevel,
-      options.fillPolicy
-    );
+    if (scope === "current") {
+      const section = headingAtLine(getHeadingStates(originalText, options.fillPolicy), line);
+      if (!section) {
+        vscode.window.showInformationMessage(t("Place the cursor in a Markdown heading or its body."));
+        return;
+      }
+      if (section.locked) {
+        vscode.window.showInformationMessage(t("Unlock this draft before regenerating it."));
+        return;
+      }
+      if (!section.eligible) {
+        vscode.window.showInformationMessage(t("This heading does not match the current fill policy."));
+        return;
+      }
+      targetSections = [section];
+      options = { ...options, headingLevel: section.level };
+    } else {
+      targetSections = findTargetHeadingSections(
+        originalText,
+        options.headingLevel,
+        options.fillPolicy,
+        { missingOnly: scope === "missing" }
+      );
+    }
   } catch (error) {
     throw markPhase(error, "parse");
   }
   if (targetSections.length === 0) {
     vscode.window.showInformationMessage(
-      t("No target headings match the current fill policy.")
+      scope === "missing" || options.fillPolicy !== "appendAlways"
+        ? t("No ungenerated headings match the current level and policy. Use Regenerate on an existing draft.")
+        : t("No target headings match the current fill policy.")
     );
     return;
   }
@@ -1646,7 +1797,6 @@ async function runGenerationWorkflow(
     onPhase,
     originalText,
     originalVersion,
-    proposedText: application.text,
     signal: controller.signal,
     state,
     warnings: generated.warnings
@@ -1657,18 +1807,19 @@ async function runGenerationWorkflow(
     return;
   }
 
+  const accepted = applyResult.application;
   const saveOutcome = refreshApplySaveOutcome(
     document,
-    application.text,
+    accepted.text,
     applyResult.saveOutcome
   );
 
   const appliedMessage =
-    application.updatedCount === 1
+    accepted.updatedCount === 1
       ? t("Applied 1 generated section to '{0}'.", documentLabel)
       : t(
           "Applied {0} generated sections to '{1}'.",
-          application.updatedCount,
+          accepted.updatedCount,
           documentLabel
         );
   const saveMessage = {
@@ -1845,9 +1996,17 @@ async function handleRunError(error, targetCount = 0, document) {
   }
 }
 
-async function fillWithCodex() {
+function fillWithCodex() {
+  return generateHeadings("batch");
+}
+
+async function generateHeadings(scope, anchor) {
   const editor = getActiveMarkdownEditor();
   if (!editor) {
+    return;
+  }
+  const line = scope === "current" ? headingActions.resolveLine(editor, anchor) : undefined;
+  if (scope === "current" && line === undefined) {
     return;
   }
   const key = editor.document.uri.toString();
@@ -1856,7 +2015,7 @@ async function fillWithCodex() {
     await reopenPendingReviewCommand(editor.document.uri);
     return;
   }
-  if (existingRun) {
+  if (existingRun || pendingLockEdits.has(key)) {
     vscode.window.showWarningMessage(
       t("Codex Note Helper is already running for this note.")
     );
@@ -1897,7 +2056,9 @@ async function fillWithCodex() {
     (phase) => {
       state.phase = phase;
     },
-    state
+    state,
+    scope,
+    line
   ).catch((error) => {
     // Terminal UI must not retain the document lock or block deactivation while
     // the user leaves a notification open.
@@ -1922,8 +2083,57 @@ async function fillWithCodex() {
   }
 }
 
-async function selectPendingReview(resource, placeHolder, allowSingleFallback) {
-  const reviews = getPendingReviewStates();
+async function toggleHeadingLockCommand(anchor) {
+  const editor = getActiveMarkdownEditor();
+  if (!editor) {
+    return;
+  }
+  const line = headingActions.resolveLine(editor, anchor);
+  if (line === undefined) {
+    return;
+  }
+  const { document } = editor;
+  const key = document.uri.toString();
+  if (activeRuns.has(key) || pendingLockEdits.has(key)) {
+    vscode.window.showWarningMessage(
+      t("Finish the current update before changing a draft lock.")
+    );
+    return;
+  }
+  const originalText = document.getText();
+  const originalVersion = document.version;
+  let change;
+  try {
+    change = toggleHeadingLock(originalText, line);
+  } catch (_error) {
+    vscode.window.showErrorMessage(
+      t("Check the note for incomplete Markdown or damaged draft markers before changing the lock.")
+    );
+    return;
+  }
+  if (!change) {
+    vscode.window.showInformationMessage(t("Place the cursor in a heading with a generated draft."));
+    return;
+  }
+  pendingLockEdits.add(key);
+  try {
+    // This explicit, local action only edits a marker. Like typing, it is
+    // undoable and never forces a save or starts a generation request.
+    await applyProposedEdits(document, originalText, originalVersion, change);
+  } catch (_error) {
+    vscode.window.showErrorMessage(t("The draft lock could not be updated. Check the note and try again."));
+    return;
+  } finally {
+    pendingLockEdits.delete(key);
+  }
+  vscode.window.setStatusBarMessage(
+    change.locked ? t("Codex draft locked.") : t("Codex draft unlocked."),
+    3000
+  );
+}
+
+async function selectPendingReview(resource, placeHolder, allowSingleFallback, multiOnly = false) {
+  const reviews = getPendingReviewStates().filter((state) => !multiOnly || state.review.canChoose);
   if (reviews.length === 0) {
     vscode.window.showInformationMessage(
       t("No generated update is waiting for review.")
@@ -2027,6 +2237,15 @@ async function applyPendingReviewCommand(resource) {
   review.settle(true);
 }
 
+async function selectReviewHeadingsCommand(resource) {
+  const state = await selectPendingReview(
+    resource, t("Select a generated update to review"), false, true
+  );
+  if (state && !abortStaleReview(state, state.review)) {
+    state.review.settle("choose");
+  }
+}
+
 async function discardPendingReviewCommand(resource) {
   const state = await selectPendingReview(
     resource,
@@ -2100,13 +2319,15 @@ async function listTargetHeadings() {
   }
   const picked = await vscode.window.showQuickPick(
     targets.map((section) => ({
-      label: section.title || t("Untitled heading"),
+      label: headingLabel(section.title),
       description: t("line {0}", section.lineNumber),
-      detail: section.isEmpty
-        ? t("Empty section")
-        : section.isBulletsOnly
-          ? t("List-only section")
-          : t("Existing content; generated block will be added or replaced"),
+      detail: section.hasGenerated
+        ? t("Existing draft will be regenerated")
+        : section.isEmpty
+          ? t("Empty section")
+          : section.isBulletsOnly
+            ? t("List-only section")
+            : t("Existing content; generated block will be added or replaced"),
       section
     })),
     {
@@ -2405,6 +2626,8 @@ function abortRunForDocument(document) {
 
 function activate(context) {
   extensionContext = context;
+  headingActions = createHeadingActions(vscode, t, getConfiguration);
+  headingActions.register(context);
   previewProvider = new PreviewContentProvider();
   diagnosticsChannel = vscode.window.createOutputChannel(
     t("Codex Note Helper Diagnostics")
@@ -2432,6 +2655,9 @@ function activate(context) {
       abortRunForDocument(document);
     }),
     vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event?.affectsConfiguration?.("codexNoteHelper")) {
+        headingActions.refresh();
+      }
       if (
         !event ||
         typeof event.affectsConfiguration !== "function" ||
@@ -2455,6 +2681,13 @@ function activate(context) {
     })
   );
   registerCommand(context, "codexNoteHelper.fillWithCodex", fillWithCodex);
+  registerCommand(context, "codexNoteHelper.generateCurrentHeading", (anchor) =>
+    generateHeadings("current", anchor)
+  );
+  registerCommand(context, "codexNoteHelper.generateMissingHeadings", () =>
+    generateHeadings("missing")
+  );
+  registerCommand(context, "codexNoteHelper.toggleHeadingLock", toggleHeadingLockCommand);
   registerCommand(context, "codexNoteHelper.cancelRun", cancelRunCommand);
   registerCommand(
     context,
@@ -2465,6 +2698,11 @@ function activate(context) {
     context,
     "codexNoteHelper.applyPendingReview",
     applyPendingReviewCommand
+  );
+  registerCommand(
+    context,
+    "codexNoteHelper.selectReviewHeadings",
+    selectReviewHeadingsCommand
   );
   registerCommand(
     context,
@@ -2492,6 +2730,10 @@ function activate(context) {
     context,
     "codexNoteHelper.chooseCliSource",
     chooseCliSourceCommand
+  );
+  registerCommand(context, "codexNoteHelper.reportBug", () => openFeedback(vscode, t, "bug"));
+  registerCommand(context, "codexNoteHelper.requestFeature", () =>
+    openFeedback(vscode, t, "feature")
   );
   // Hidden compatibility aliases from versions before 0.3.0.
   registerCommand(
@@ -2523,6 +2765,8 @@ async function deactivate() {
     await Promise.allSettled(pending);
   }
   activeRuns.clear();
+  pendingLockEdits.clear();
+  headingActions = undefined;
   activeDiagnostics = undefined;
   cliProbeCache.clear();
   updatePendingReviewUi();

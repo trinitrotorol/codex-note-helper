@@ -18,7 +18,10 @@ function placeholders(value) {
 }
 
 test("Japanese runtime localization covers every extension message", () => {
-  const source = ["extension.js", "lib/headingActions.js", "lib/feedback.js"]
+  const source = [
+    "extension.js", "lib/headingActions.js", "lib/feedback.js",
+    "lib/requestReview.js", "lib/demo.js"
+  ]
     .map((file) => fs.readFileSync(path.join(repoRoot, file), "utf8"))
     .join("\n");
   const catalog = JSON.parse(

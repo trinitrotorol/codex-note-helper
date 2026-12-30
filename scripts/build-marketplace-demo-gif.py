@@ -14,14 +14,16 @@ from PIL import Image, ImageDraw, ImageFont, ImageSequence, __version__ as PILLO
 WIDTH = 1280
 HEIGHT = 720
 FRAME_NAMES = (
-    "01-edit-preview.png",
-    "02-generating-a.png",
-    "03-generating-b.png",
+    "01-edit.png",
+    "02-lock.png",
+    "03-input.png",
     "04-review.png",
-    "05-apply-pressed.png",
-    "06-applied.png",
+    "05-choose.png",
+    "06-one.png",
+    "07-apply.png",
+    "08-applied.png",
 )
-DURATIONS_MS = (2200, 500, 700, 3300, 250, 3500)
+DURATIONS_MS = (1600, 1400, 2600, 2400, 1300, 1600, 1900, 2200)
 ALLOWED_PNG_CHUNKS = {b"IHDR", b"IDAT", b"IEND"}
 
 
@@ -241,11 +243,13 @@ def verify_and_render_audit(candidate: Path) -> dict[str, object]:
     draw = ImageDraw.Draw(sheet)
     font = contact_sheet_font()
     labels = (
-        "EDIT + PREVIEW",
-        "GENERATING",
-        "GENERATING",
-        "REVIEW",
-        "APPLY CLICK",
+        "HAND EDIT",
+        "LOCKED",
+        "TWO LOCAL DRAFTS",
+        "REVIEW BOTH",
+        "CHOOSE HEADINGS",
+        "KEEP ONE",
+        "APPLY ONE OF TWO",
         "APPLIED + UNSAVED",
     )
     for index, (frame, label) in enumerate(zip(decoded, labels, strict=True)):

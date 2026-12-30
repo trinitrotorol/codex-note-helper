@@ -134,6 +134,8 @@ function createWorkflowHarness(options = {}) {
   const runProcessCalls = [];
   const configUpdates = [];
   const contextKeys = new Map();
+  const inputPanels = [];
+  const inputOpened = createDeferred();
   const quickPickCalls = [];
   const statusBarItems = [];
   const statusMessages = [];
@@ -296,6 +298,16 @@ function createWorkflowHarness(options = {}) {
   );
 
   const workspace = {
+    async openTextDocument({ content, language }) {
+      const name = "Untitled-" + workspace.textDocuments.length;
+      const note = createDocument(content, name, name);
+      note.uri.scheme = "untitled";
+      note.languageId = language;
+      note.isDirty = true;
+      createEditor(note);
+      workspace.textDocuments.push(note);
+      return note;
+    },
     async applyEdit(workspaceEdit) {
       workspaceEditCalls.push(workspaceEdit);
       const failureLimit = options.workspaceApplyEditFailures || 0;
@@ -515,6 +527,44 @@ function createWorkflowHarness(options = {}) {
     env: { remoteName: undefined },
     l10n: { t: translate },
     window: {
+      createWebviewPanel(type, title, column, webviewOptions) {
+        const closed = new vscodeMock.EventEmitter();
+        let receive;
+        const views = [];
+        const panel = {
+          type, title, column, webviewOptions, views,
+          disposed: false,
+          onDidDispose: closed.event,
+          dispose() {
+            if (panel.disposed) return;
+            panel.disposed = true;
+            closed.fire();
+          },
+          webview: {
+            onDidReceiveMessage(listener) {
+              receive = listener;
+              return { dispose() { receive = undefined; } };
+            },
+            set html(value) {
+              panel.html = value;
+              receive({ type: "ready" });
+            },
+            async postMessage(view) {
+              views.push(view);
+              inputOpened.resolve(panel);
+              if (options.autoPreview) {
+                queueMicrotask(() => panel.send("send"));
+              }
+              return true;
+            }
+          },
+          send(type, value, revision = views.at(-1)?.revision) {
+            return receive?.({ type, value, revision });
+          }
+        };
+        inputPanels.push(panel);
+        return panel;
+      },
       activeTextEditor: editor,
       visibleTextEditors: [editor],
       setStatusBarMessage(message) {
@@ -766,6 +816,7 @@ function createWorkflowHarness(options = {}) {
       {
         async runProcess(runOptions) {
           runProcessCalls.push(runOptions);
+          if (options.onCliRequest) await options.onCliRequest(runOptions);
           if (options.runResult === "forbidden-tool") {
             runOptions.onEvent({
               type: "item.started",
@@ -870,6 +921,8 @@ function createWorkflowHarness(options = {}) {
     },
     commands,
     codeLensProvider,
+    inputPanels,
+    inputOpened: inputOpened.promise,
     lenses(target = document) {
       return codeLensProvider.provideCodeLenses(target, { isCancellationRequested: false });
     },
@@ -2994,5 +3047,178 @@ test("a failed post-apply notification does not report that nothing was applied"
         line.includes("confirmation could not be shown")
       )
     );
+  });
+});
+
+test("the exact reviewed input is sent once, with only the chosen nested heading and optional title context", async () => {
+  const text = "# Topic\nprivate parent body\n## Skip\n<!-- PRIVATE -->\n## Keep\n<!-- LOCAL -->\n";
+  await withHarness({ text }, async (h) => {
+    // Even explicit 'never' must not authorize switching from configured H1 to H2.
+    const running = runCommand(h, "generateMissingHeadings");
+    const panel = await h.inputOpened;
+    assert.equal(h.resolverCalls.length, 0);
+    assert.equal(h.runProcessCalls.length, 0);
+    assert.deepEqual(panel.webviewOptions.localResourceRoots, []);
+    assert.equal(panel.webviewOptions.enableCommandUris, false);
+    assert.doesNotMatch(panel.html, /Topic|PRIVATE|Skip|Keep|LOCAL/);
+    const initial = panel.views[0];
+    assert.match(initial.hint, /H1.*H2/);
+    assert.doesNotMatch(initial.prompt, /Topic|private parent body|PRIVATE|LOCAL/);
+    await panel.send("toggle", 0);
+    await panel.send("parents");
+    await panel.send("send", null, initial.revision);
+    assert.equal(h.resolverCalls.length, 0);
+    const reviewed = panel.views.at(-1);
+    await panel.send("send");
+    await running;
+    assert.ok(panel.disposed);
+    assert.equal(h.runProcessCalls.length, 1);
+    assert.equal(h.runProcessCalls[0].input, reviewed.prompt);
+    assert.deepEqual(generationTargets(h), [
+      { targetIndex: 0, title: "Keep", existingMarkdown: "", parentTitles: ["Topic"] }
+    ]);
+    assert.ok(h.document.getText().startsWith(text));
+    assert.equal(h.configUpdates.length, 0);
+    assert.equal(h.configValues.headingLevel, 1);
+  });
+});
+
+test("review never starts the CLI after cancellation, close, a source edit or a tab close", async () => {
+  for (const stop of ["cancel", "dispose", "changeDocument", "closeDocument"]) {
+    const configuration = { confirmBeforeRun: "always" };
+    await withHarness({ configuration }, async (h) => {
+      const running = runCommand(h, "generateCurrentHeading");
+      const panel = await h.inputOpened;
+      if (stop === "cancel") await panel.send("cancel");
+      else if (stop === "dispose") panel.dispose();
+      else h[stop]();
+      await panel.send("send");
+      await running;
+      assert.ok(panel.disposed);
+      assert.equal(h.runProcessCalls.length, 0);
+      assert.equal(h.resolverCalls.length, 0);
+      assert.equal(h.editCalls.length, 0);
+    });
+  }
+});
+
+test("web search, user integrations and excessive selections always get input review", async () => {
+  for (const configuration of [
+    { enableWebSearch: true }, { ignoreCodexUserConfiguration: false }, { maxTargetHeadings: 1 }
+  ]) {
+    await withHarness({ text: "# One\n# Two", configuration }, async (h) => {
+      const running = runCommand(h, "fillWithCodex");
+      const panel = await h.inputOpened;
+      const first = panel.views[0];
+      if (configuration.enableWebSearch) assert.match(first.subtitle, /Web search On/);
+      if (configuration.ignoreCodexUserConfiguration === false) assert.match(first.warning, /integrations/);
+      if (configuration.maxTargetHeadings) {
+        assert.ok(first.problem);
+        await panel.send("send");
+        assert.equal(h.runProcessCalls.length, 0);
+      }
+      await panel.send("toggle", 1);
+      await panel.send("send");
+      await running;
+      assert.deepEqual(generationTargets(h).map((target) => target.title), ["One"]);
+    });
+  }
+});
+
+test("the offline demo protects the original and uses the normal partial Apply with zero CLI calls", async () => {
+  await withHarness({
+    autoPreview: true, configuration: { applySaveBehavior: "saveIfCleanBeforeApply" },
+    reviewChoices: ["Choose headings…", "Apply 1 of 2"], quickPickSelections: [[0]]
+  }, async (h) => {
+    h.document.getText = () => assert.fail("the demo must not read the existing note");
+    await runCommand(h, "startDemo");
+    const sample = h.vscode.window.activeTextEditor.document;
+    assert.notEqual(sample, h.document);
+    assert.equal(sample.uri.scheme, "untitled");
+    assert.equal(h.inputPanels.length, 1);
+    const view = h.inputPanels[0].views[0];
+    assert.equal(view.demo, true);
+    assert.equal(view.prompt, undefined);
+    assert.equal(view.hasParents, false);
+    assert.deepEqual(view.rows.map((row) => row.title), ["KV cache", "Speculative decoding"]);
+    assert.equal(h.diffCalls.length, 2);
+    assert.equal(h.contextKeys.get("codexNoteHelper.demoReady"), true);
+    assert.equal(h.editCalls.length, 1);
+    assert.equal(h.editCalls[0].document, sample);
+    assert.ok(sample.isDirty);
+    assert.match(sample.getText(), /My edit/);
+    assert.match(sample.getText(), /Reuse keys/);
+    assert.doesNotMatch(sample.getText(), /A small model/);
+    const draftStates = require("../lib/noteParser").getHeadingStates(sample.getText()).slice(1);
+    assert.deepEqual(draftStates.map((item) => [item.hasGenerated, item.locked]), [
+      [true, true], [true, false], [false, false]
+    ]);
+    const lenses = h.lenses(sample);
+    assert.ok(lenses.some((lens) => lens.command.title === "Preview sample"));
+    await h.click(lenses.find((lens) => lens.command.title === "Unlock draft"));
+    assert.doesNotMatch(sample.getText(), / locked -->/);
+    assert.equal(h.runProcessCalls.length, 0);
+    assert.equal(h.resolverCalls.length, 0);
+    assert.equal(h.failureLogs.length, 0);
+    assert.equal(h.saveCalls.length, 0);
+    assert.equal(h.configUpdates.length, 0);
+  });
+});
+
+test("an unrelated untitled note cannot impersonate a demo", async () => {
+  await withHarness({}, async (h) => {
+    h.document.uri.scheme = "untitled";
+    assert.deepEqual(h.lenses(), []);
+    await runCommand(h, "generateMissingHeadings");
+    assert.equal(h.inputPanels.length, 0);
+    assert.equal(h.resolverCalls.length, 0);
+    assert.equal(h.warningMessages.length, 1);
+  });
+});
+
+test("list targets shows the suggested level without changing configuration or running the CLI", async () => {
+  await withHarness({ text: "# Book\n## A\n## B\n" }, async (h) => {
+    await runCommand(h, "listTargetHeadings");
+    assert.match(h.quickPickCalls[0].options.placeHolder, /H1.*H2/);
+    assert.deepEqual(h.quickPickCalls[0].items.map((item) => item.section.title), ["A", "B"]);
+    assert.equal(h.configUpdates.length, 0);
+    assert.equal(h.runProcessCalls.length, 0);
+  });
+});
+
+test("a local child reads exactly the reviewed UTF-8 stdin with private notes and unchecked targets removed", async () => {
+  const { runProcess } = require("../lib/processRunner");
+  const text = [
+    "# 論文", "parent body", "## 除外", "unchecked body", "## 手法",
+    "- 公開する例 <!-- internal -->", "<!-- private notes", "confidential", "-->", ""
+  ].join("\r\n");
+  let received;
+  await withHarness({
+    text,
+    configuration: { headingLevel: 2, fillPolicy: "appendAlways", confirmBeforeRun: "always" },
+    async onCliRequest({ input, signal }) {
+      // Exercise the actual pipe with a local echo process, never a provider.
+      const result = await runProcess({
+        command: process.execPath,
+        args: ["-e", "process.stdin.pipe(process.stdout)"],
+        allowEnvKeys: ["PATH", "SYSTEMROOT"],
+        input, signal, timeoutMs: 10000
+      });
+      received = result.stdout;
+    }
+  }, async (h) => {
+    const running = runCommand(h, "fillWithCodex");
+    const panel = await h.inputOpened;
+    await panel.send("toggle", 0);
+    const preview = panel.views.at(-1).prompt;
+    await panel.send("send");
+    await running;
+    assert.equal(received, preview);
+    assert.doesNotMatch(received, /論文|parent body|除外|unchecked|internal|private notes|confidential|<!--/);
+    assert.deepEqual(JSON.parse(received.split("\n").pop()).targets, [
+      { targetIndex: 0, title: "手法", existingMarkdown: "- 公開する例 \r\n" }
+    ]);
+    assert.ok(h.document.getText().startsWith(text));
+    assert.equal(h.editCalls.length, 1);
   });
 });

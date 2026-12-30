@@ -6,6 +6,7 @@ const vscode = require("vscode");
 
 const extensionId = "trinitrotorol.codex-note-helper";
 const publicCommands = [
+  "codexNoteHelper.startDemo",
   "codexNoteHelper.fillWithCodex",
   "codexNoteHelper.generateCurrentHeading",
   "codexNoteHelper.generateMissingHeadings",
@@ -102,6 +103,41 @@ async function verifyHeadingActions(extension, workspacePath, runtime) {
   assert.equal(document.isDirty, false);
 }
 
+const allTabs = () => vscode.window.tabGroups.all.flatMap((group) => group.tabs);
+
+// A command can resolve before the extension host receives its tab update.
+async function waitForTab(matches, description) {
+  const deadline = Date.now() + 15000;
+  do {
+    const tab = allTabs().find(matches);
+    if (tab) return tab;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  } while (Date.now() < deadline);
+  assert.fail(`Missing ${description}. Open views: ${allTabs().map((tab) => tab.input?.viewType || "editor")}`);
+}
+
+async function verifyOfflineDemo() {
+  const closed = vscode.commands.executeCommand("codexNoteHelper.startDemo");
+  const panel = await waitForTab((tab) => tab.input?.viewType?.includes("codexNoteHelper.request"),
+    "the offline input review");
+  const demo = vscode.workspace.textDocuments.find(
+    (document) => document.isUntitled && document.languageId === "markdown" &&
+      document.getText().includes("# Transformer notes")
+  );
+  assert.ok(demo, "The demo must use a new untitled document.");
+  const before = demo.getText();
+  assert.match(before, / locked -->/);
+  const actions = await vscode.commands.executeCommand("vscode.executeCodeLensProvider", demo.uri, 100);
+  const previews = actions.filter((lens) => lens.command?.command === "codexNoteHelper.generateCurrentHeading");
+  assert.equal(previews.length, 2);
+  assert.ok(previews.every((lens) => lens.command.title === "Preview sample"));
+  assert.ok(await vscode.window.tabGroups.close(panel, true));
+  await closed;
+  assert.equal(demo.getText(), before);
+  await vscode.window.showTextDocument(demo, { preview: false, viewColumn: vscode.ViewColumn.One });
+  await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+}
+
 async function run() {
   const extension = vscode.extensions.getExtension(extensionId);
   assert.ok(extension, `${extensionId} was not installed from the VSIX.`);
@@ -137,6 +173,8 @@ async function run() {
     );
   }
   await verifyFeedbackLinks(extension);
+  assert.equal(vscode.workspace.getConfiguration("codexNoteHelper").inspect("confirmBeforeRun").defaultValue, "always");
+  await verifyOfflineDemo();
 
   const workspacePath = process.env.CNH_TEST_WORKSPACE;
   assert.ok(workspacePath, "CNH_TEST_WORKSPACE was not provided.");
@@ -153,14 +191,11 @@ async function run() {
 
   const sourceViewColumn = vscode.window.activeTextEditor.viewColumn;
   await vscode.commands.executeCommand("markdown.showPreviewToSide");
-  const allTabs = () => vscode.window.tabGroups.all.flatMap((group) => group.tabs);
-  const markdownPreviewTabs = allTabs().filter(
-    (tab) =>
-      tab.input &&
-      typeof tab.input.viewType === "string" &&
-      tab.input.viewType.toLowerCase().includes("markdown")
-  );
-  assert.ok(markdownPreviewTabs.length > 0, "Markdown preview must open beside the note.");
+  const isMarkdownPreview = (tab) => tab.input?.viewType?.toLowerCase().includes("markdown");
+  await waitForTab(isMarkdownPreview, "Markdown preview");
+  const markdownPreviewTabs = allTabs().filter(isMarkdownPreview);
+  assert.ok(markdownPreviewTabs.some((tab) => tab.group.viewColumn !== sourceViewColumn),
+    "Markdown preview must open beside the note.");
   await vscode.window.showTextDocument(document, {
     preserveFocus: false,
     preview: false,

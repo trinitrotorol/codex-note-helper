@@ -7,6 +7,8 @@ const path = require("node:path");
 const { performance } = require("node:perf_hooks");
 const vscode = require("vscode");
 const { probeCodexCli } = require("./lib/cliProbe");
+const { createDemo } = require("./lib/demo");
+const { reviewRequest, prepareRequest } = require("./lib/requestReview");
 const { isDocumentSnapshotCurrent } = require("./lib/documentSafety");
 const { resolveCodexExecutable } = require("./lib/executableResolver");
 const { openFeedback } = require("./lib/feedback");
@@ -19,8 +21,8 @@ const {
 } = require("./lib/logStore");
 const {
   applyGeneratedSectionUpdates,
-  buildCodexExecPrompt,
-  findTargetHeadingSections,
+  groupTargetHeadings,
+  suggestedHeadingLevel,
   getHeadingStates,
   headingAtLine,
   selectHeadingUpdates,
@@ -57,6 +59,9 @@ let reviewStatusBarItem;
 let headingActions;
 const pendingLockEdits = new Set();
 const activeRuns = new Map();
+// Only the exact untitled documents created here may use the offline path.
+// An unrelated untitled editor must never be accepted as a real note.
+const demoDocuments = new WeakMap();
 let activeDiagnostics;
 let activeCliSourceSelection;
 const cliProbeCache = new Map();
@@ -372,6 +377,7 @@ function reviewMatchesResource(state, resource) {
 }
 
 function updatePendingReviewUi() {
+  setContextSafely("codexNoteHelper.activeDemo", demoDocuments.has(vscode.window.activeTextEditor?.document));
   const reviews = getPendingReviewStates();
   const activeResource =
     vscode.window.activeTextEditor && vscode.window.activeTextEditor.document
@@ -430,7 +436,7 @@ function getConfiguration(document) {
     maxTargetHeadings: config.get("maxTargetHeadings", 25),
     maxInputCharacters: config.get("maxInputCharacters", 500000),
     maxOutputBytes: config.get("maxOutputBytes", 1048576),
-    confirmBeforeRun: config.get("confirmBeforeRun", "appendAlways"),
+    confirmBeforeRun: config.get("confirmBeforeRun", "always"),
     applySaveBehavior: config.get("applySaveBehavior", "leaveUnsaved"),
     ignoreCodexUserConfiguration: config.get(
       "ignoreCodexUserConfiguration",
@@ -440,6 +446,7 @@ function getConfiguration(document) {
 }
 
 function getApplySaveBehavior(document) {
+  if (demoDocuments.has(document)) return "leaveUnsaved";
   try {
     const value = vscode.workspace
       .getConfiguration("codexNoteHelper", document && document.uri)
@@ -534,7 +541,7 @@ function getActiveMarkdownEditor() {
   }
 
   const { document } = editor;
-  if (!isSupportedDocumentScheme(document.uri.scheme)) {
+  if (!demoDocuments.has(document) && !isSupportedDocumentScheme(document.uri.scheme)) {
     vscode.window.showWarningMessage(
       t("Open a local or remote file-backed Markdown note first.")
     );
@@ -900,7 +907,7 @@ async function ensureFirstRunConsent(signal) {
   const choice = await raceWithAbort(
     vscode.window.showInformationMessage(
       t(
-        "Codex Note Helper sends only target heading titles, their current section Markdown, and generation preferences to your configured Codex CLI. It never sends the note path or the whole workspace, and generated changes require review before they are applied."
+        "Codex CLI receives selected titles, their direct Markdown and generation preferences. Parent titles are optional. The extension excludes HTML comments outside code and does not send the note path. Review the diff before applying changes."
       ),
       { modal: true },
       continueLabel,
@@ -922,39 +929,17 @@ async function ensureFirstRunConsent(signal) {
   return true;
 }
 
-async function confirmGeneration(targetCount, options, documentLabel, signal) {
-  const needsConfirmation =
-    shouldConfirmRun(options.confirmBeforeRun, options.fillPolicy) ||
-    options.enableWebSearch ||
-    !options.ignoreCodexUserConfiguration;
-  if (!needsConfirmation) {
-    return true;
+async function chooseRequest(groups, options, documentLabel, demo, signal) {
+  if (!demo && groups.has(options.headingLevel) &&
+      !shouldConfirmRun(options.confirmBeforeRun, options.fillPolicy) &&
+      !options.enableWebSearch && options.ignoreCodexUserConfiguration) {
+    const request = prepareRequest(groups.get(options.headingLevel), options);
+    if (!request.problem) return request;
   }
-  const generateLabel = t("Generate preview");
-  const isolationWarning = options.ignoreCodexUserConfiguration
-    ? ""
-    : t(" Codex user configuration is enabled, so configured integrations may run.");
-  const researchWarning =
-    options.mode === "research" && !options.enableWebSearch
-      ? t(" Unverified references will be omitted because web search is disabled.")
-      : "";
-  const webSearchState = options.enableWebSearch ? t("On") : t("Blocked");
-  const choice = await raceWithAbort(
-    vscode.window.showInformationMessage(
-      t(
-        "Generate a preview for '{0}'? Targets: {1}. Mode: {2}. Policy: {3}. Web search: {4}.",
-        documentLabel,
-        targetCount,
-        modeLabel(options.mode),
-        fillPolicyLabel(options.fillPolicy),
-        webSearchState
-      ) + isolationWarning + researchWarning,
-      { modal: true },
-      generateLabel
-    ),
-    signal
-  );
-  return choice === generateLabel;
+  return reviewRequest(vscode, {
+    groups, options, documentLabel, demo: Boolean(demo), t,
+    mode: modeLabel(options.mode), policy: fillPolicyLabel(options.fillPolicy)
+  }, signal);
 }
 
 function progressMessage(category) {
@@ -1275,7 +1260,7 @@ async function requestApply({
   };
   state.review = review;
   review.arm();
-  setContextSafely("codexNoteHelper.reviewReady", true);
+  setContextSafely(demoDocuments.has(document) ? "codexNoteHelper.demoReady" : "codexNoteHelper.reviewReady", true);
 
   const chooseLabel = t("Choose headings…");
   const discardLabel = t("Discard");
@@ -1594,109 +1579,13 @@ function refreshApplySaveOutcome(document, proposedText, saveOutcome) {
     : saveOutcome;
 }
 
-async function runGenerationWorkflow(
-  editor,
-  controller,
-  documentLabel,
-  onTargetCount,
-  onPhase,
-  state,
-  scope,
-  line
-) {
-  const { document } = editor;
-  let options;
-  try {
-    options = getConfiguration(document);
-  } catch (error) {
-    throw markPhase(error, "configuration");
-  }
-
-  const originalText = document.getText();
-  const originalVersion = document.version;
-  if (originalText.length > options.maxInputCharacters) {
-    throw makeError(
-      "The note exceeds the configured input limit.",
-      "INPUT_LIMIT",
-      "validation"
-    );
-  }
-
-  let targetSections;
-  try {
-    if (scope === "current") {
-      const section = headingAtLine(getHeadingStates(originalText, options.fillPolicy), line);
-      if (!section) {
-        vscode.window.showInformationMessage(t("Place the cursor in a Markdown heading or its body."));
-        return;
-      }
-      if (section.locked) {
-        vscode.window.showInformationMessage(t("Unlock this draft before regenerating it."));
-        return;
-      }
-      if (!section.eligible) {
-        vscode.window.showInformationMessage(t("This heading does not match the current fill policy."));
-        return;
-      }
-      targetSections = [section];
-      options = { ...options, headingLevel: section.level };
-    } else {
-      targetSections = findTargetHeadingSections(
-        originalText,
-        options.headingLevel,
-        options.fillPolicy,
-        { missingOnly: scope === "missing" }
-      );
-    }
-  } catch (error) {
-    throw markPhase(error, "parse");
-  }
-  if (targetSections.length === 0) {
-    vscode.window.showInformationMessage(
-      scope === "missing" || options.fillPolicy !== "appendAlways"
-        ? t("No ungenerated headings match the current level and policy. Use Regenerate on an existing draft.")
-        : t("No target headings match the current fill policy.")
-    );
-    return;
-  }
-  onTargetCount(targetSections.length);
-  if (targetSections.length > options.maxTargetHeadings) {
-    throw makeError(
-      "The target heading count exceeds the configured limit.",
-      "TARGET_LIMIT",
-      "validation"
-    );
-  }
-  if (!(await ensureFirstRunConsent(controller.signal))) {
-    return;
-  }
-  if (
-    !(await confirmGeneration(
-      targetSections.length,
-      options,
-      documentLabel,
-      controller.signal
-    ))
-  ) {
-    return;
-  }
-  throwIfAborted(controller.signal);
-  assertDocumentSnapshot(document, originalVersion, originalText);
-
-  const prompt = buildCodexExecPrompt(targetSections, options);
-  if (prompt.length > options.maxInputCharacters) {
-    throw makeError(
-      "The selected target data exceeds the configured input limit.",
-      "INPUT_LIMIT",
-      "validation"
-    );
-  }
-
+async function generateWithCli({
+  document, originalVersion, originalText, controller, onPhase, options, prompt, targetSections
+}) {
   const deadline = createOperationDeadline(
     options.timeoutSeconds * 1000,
     controller.signal
   );
-  let generated;
   try {
     const { runtimeDir, executable } = await deadline.run(async (signal) => {
       const resolvedRuntimeDir = await getRuntimeDirectory();
@@ -1721,7 +1610,7 @@ async function runGenerationWorkflow(
     throwIfAborted(controller.signal);
     assertDocumentSnapshot(document, originalVersion, originalText);
     onPhase("generating");
-    generated = await deadline.run((signal) =>
+    return await deadline.run((signal) =>
       executeWithProgress(
         t(
           "Generating a preview for {0} section(s) with Codex",
@@ -1770,6 +1659,93 @@ async function runGenerationWorkflow(
   } finally {
     deadline.dispose();
   }
+}
+
+function batchTargets(document, text, options, missingOnly) {
+  const groups = groupTargetHeadings(text, options.fillPolicy, { missingOnly });
+  const demo = demoDocuments.get(document);
+  if (!demo) return groups;
+  const samples = (groups.get(2) || []).filter((section) => demo.supports(section));
+  return samples.length ? new Map([[2, samples]]) : new Map();
+}
+
+async function runGenerationWorkflow(
+  editor,
+  controller,
+  documentLabel,
+  onTargetCount,
+  onPhase,
+  state,
+  scope,
+  line
+) {
+  const { document } = editor;
+  const demo = demoDocuments.get(document);
+  let options;
+  try {
+    options = demo?.options || getConfiguration(document);
+  } catch (error) {
+    throw markPhase(error, "configuration");
+  }
+
+  const originalText = document.getText();
+  const originalVersion = document.version;
+  if (originalText.length > options.maxInputCharacters) {
+    throw makeError(
+      "The note exceeds the configured input limit.",
+      "INPUT_LIMIT",
+      "validation"
+    );
+  }
+
+  let groups;
+  try {
+    if (scope === "current") {
+      const section = headingAtLine(getHeadingStates(originalText, options.fillPolicy), line);
+      if (!section) {
+        vscode.window.showInformationMessage(t("Place the cursor in a Markdown heading or its body."));
+        return;
+      }
+      if (section.locked) {
+        vscode.window.showInformationMessage(t("Unlock this draft before regenerating it."));
+        return;
+      }
+      if (!section.eligible || (demo && !demo.supports(section))) {
+        vscode.window.showInformationMessage(t("This heading does not match the current fill policy."));
+        return;
+      }
+      groups = new Map([[section.level, [section]]]);
+      options = { ...options, headingLevel: section.level };
+    } else {
+      groups = batchTargets(document, originalText, options, scope === "missing");
+    }
+  } catch (error) {
+    throw markPhase(error, "parse");
+  }
+  if (groups.size === 0) {
+    vscode.window.showInformationMessage(
+      scope === "missing" || options.fillPolicy !== "appendAlways"
+        ? t("No ungenerated headings match the fill policy at any level. Use Regenerate on an existing draft.")
+        : t("No target headings match the current fill policy.")
+    );
+    return;
+  }
+  if (!demo && !(await ensureFirstRunConsent(controller.signal))) return;
+  throwIfAborted(controller.signal);
+  assertDocumentSnapshot(document, originalVersion, originalText);
+  const request = await chooseRequest(groups, options, documentLabel, demo, controller.signal);
+  if (!request) return;
+  throwIfAborted(controller.signal);
+  assertDocumentSnapshot(document, originalVersion, originalText);
+  const targetSections = request.targets;
+  onTargetCount(targetSections.length);
+  const generated = demo
+    ? demo.generate(targetSections)
+    : await generateWithCli({
+        document, originalVersion, originalText, controller, onPhase,
+        options: request.options, prompt: request.prompt, targetSections
+      });
+  if (!generated) return;
   throwIfAborted(controller.signal);
 
   const application = applyGeneratedSectionUpdates(
@@ -2000,8 +1976,31 @@ function fillWithCodex() {
   return generateHeadings("batch");
 }
 
-async function generateHeadings(scope, anchor) {
-  const editor = getActiveMarkdownEditor();
+async function startDemo() {
+  if (!vscode.workspace.isTrusted) {
+    vscode.window.showWarningMessage(t("Trust this workspace before running Codex Note Helper."));
+    return;
+  }
+  try {
+    const demo = createDemo(t);
+    const document = await vscode.workspace.openTextDocument({
+      language: "markdown", content: demo.content
+    });
+    if (document.uri.scheme !== "untitled") throw new Error("Expected a new untitled note.");
+    demoDocuments.set(document, demo);
+    const editor = await vscode.window.showTextDocument(document, { preview: false });
+    if (editor.document !== document || document.isClosed) return;
+    updatePendingReviewUi();
+    headingActions.refresh();
+    await generateHeadings("missing", undefined, editor);
+  } catch (_error) {
+    vscode.window.showErrorMessage(t("Could not open the offline demo. Try again in a trusted window."));
+  }
+}
+
+async function generateHeadings(scope, anchor, demoEditor) {
+  const editor = demoEditor || getActiveMarkdownEditor();
+  if (demoEditor && !demoDocuments.has(demoEditor.document)) return;
   if (!editor) {
     return;
   }
@@ -2030,7 +2029,7 @@ async function generateHeadings(scope, anchor) {
 
   const controller = new AbortController();
   const workspaceFolder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
-  const documentLabel = safeDocumentLabel(workspaceFolder
+  const documentLabel = demoDocuments.get(editor.document)?.title || safeDocumentLabel(workspaceFolder
     ? `${workspaceFolder.name}/${vscode.workspace.asRelativePath(
         editor.document.uri,
         false
@@ -2295,18 +2294,17 @@ async function listTargetHeadings() {
   }
   let options;
   try {
-    options = getConfiguration(editor.document);
+    options = demoDocuments.get(editor.document)?.options || getConfiguration(editor.document);
   } catch (error) {
     await handleRunError(markPhase(error, "configuration"));
     return;
   }
   let targets;
+  let level;
   try {
-    targets = findTargetHeadingSections(
-      editor.document.getText(),
-      options.headingLevel,
-      options.fillPolicy
-    );
+    const groups = batchTargets(editor.document, editor.document.getText(), options, false);
+    level = suggestedHeadingLevel(groups, options.headingLevel);
+    targets = groups.get(level) || [];
   } catch (error) {
     await handleRunError(markPhase(error, "parse"));
     return;
@@ -2331,10 +2329,9 @@ async function listTargetHeadings() {
       section
     })),
     {
-      placeHolder: t(
-        "Target headings for policy '{0}'",
-        fillPolicyLabel(options.fillPolicy)
-      )
+      placeHolder: level === options.headingLevel
+        ? t("Target headings for policy '{0}'", fillPolicyLabel(options.fillPolicy))
+        : t("No H{0} headings match. Showing H{1} for this note.", options.headingLevel, level)
     }
   );
   if (!picked) {
@@ -2536,7 +2533,9 @@ async function performDiagnostics(signal) {
     }
     diagnosticsChannel.appendLine(t("Diagnostics result: PASS"));
     setContextSafely("codexNoteHelper.initialDiagnosticsPassed", true);
-    vscode.window.showInformationMessage(t("Codex Note Helper diagnostics passed."));
+    const result = t("CLI compatibility passed. Sign-in and actual generation have not been tested.");
+    diagnosticsChannel.appendLine(result);
+    vscode.window.showInformationMessage(result);
   } catch (error) {
     if (
       error &&
@@ -2626,7 +2625,7 @@ function abortRunForDocument(document) {
 
 function activate(context) {
   extensionContext = context;
-  headingActions = createHeadingActions(vscode, t, getConfiguration);
+  headingActions = createHeadingActions(vscode, t, getConfiguration, (document) => demoDocuments.get(document));
   headingActions.register(context);
   previewProvider = new PreviewContentProvider();
   diagnosticsChannel = vscode.window.createOutputChannel(
@@ -2680,6 +2679,7 @@ function activate(context) {
       updatePendingReviewUi();
     })
   );
+  registerCommand(context, "codexNoteHelper.startDemo", startDemo);
   registerCommand(context, "codexNoteHelper.fillWithCodex", fillWithCodex);
   registerCommand(context, "codexNoteHelper.generateCurrentHeading", (anchor) =>
     generateHeadings("current", anchor)

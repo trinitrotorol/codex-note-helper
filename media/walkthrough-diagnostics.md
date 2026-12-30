@@ -1,8 +1,9 @@
-# Verify before generating / 生成前に診断
+# Check CLI compatibility
 
-**English:** Diagnostics checks the executable, fingerprint, CLI version, and
-required structured-output flags without sending note content or submitting a
-generation request.
+Diagnostics checks the executable, its fingerprint, the version and the
+required CLI flags. The check sends no note content. Sign-in and generation
+are tested only when you submit a real request.
 
-**日本語:** 診断は実行ファイル、フィンガープリント、CLI版、必須の構造化出力
-フラグを確認します。ノート本文の送信や生成リクエストは行いません。
+診断では実行ファイル、フィンガープリント、バージョン、必須オプションを
+確認します。ノート本文は送りません。ログイン状態と実際に生成できるか
+どうかは、診断だけでは分かりません。

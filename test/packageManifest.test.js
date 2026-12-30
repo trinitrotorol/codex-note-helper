@@ -36,7 +36,7 @@ function collectLocalizationKeys(value, result = new Set()) {
   return result;
 }
 
-test("package manifest contributes the v0.4 commands without a conflicting keybinding", () => {
+test("package manifest contributes the v0.5 commands without a conflicting keybinding", () => {
   const manifest = readPackageJson();
   const commandItems = manifest.contributes.commands;
   const commands = commandItems.map((item) => item.command);
@@ -45,7 +45,7 @@ test("package manifest contributes the v0.4 commands without a conflicting keybi
   );
 
   assert.equal(manifest.name, "codex-note-helper");
-  assert.equal(manifest.version, "0.4.0");
+  assert.equal(manifest.version, "0.5.0");
   const lockfile = readJson("package-lock.json");
   assert.equal(lockfile.version, manifest.version);
   assert.equal(lockfile.packages[""].version, manifest.version);
@@ -88,6 +88,7 @@ test("package manifest contributes the v0.4 commands without a conflicting keybi
   assert.equal(manifest.contributes.keybindings, undefined);
 
   assert.deepEqual(commands, [
+    "codexNoteHelper.startDemo",
     "codexNoteHelper.fillWithCodex",
     "codexNoteHelper.generateCurrentHeading",
     "codexNoteHelper.generateMissingHeadings",
@@ -169,7 +170,10 @@ test("package manifest contributes the v0.4 commands without a conflicting keybi
 
   const [walkthrough] = manifest.contributes.walkthroughs;
   assert.equal(walkthrough.id, "codexNoteHelper.gettingStarted");
-  assert.equal(walkthrough.steps.length, 4);
+  assert.equal(walkthrough.steps.length, 5);
+  assert.equal(walkthrough.steps[0].id, "codexNoteHelper.offlineDemo");
+  assert.equal(walkthrough.steps[0].media.image, "media/demo.gif");
+  assert.match(fillCommand.enablement, /resourceScheme == untitled && codexNoteHelper.activeDemo/);
   for (const step of walkthrough.steps) {
     const mediaPath = step.media.markdown || step.media.image;
     assert.ok(fs.existsSync(path.join(repoRoot, mediaPath)), mediaPath);
@@ -312,7 +316,7 @@ test("package manifest exposes bounded and reviewable generation settings", () =
   ]);
   assert.equal(
     properties["codexNoteHelper.confirmBeforeRun"].default,
-    "appendAlways"
+    "always"
   );
   assert.equal(
     properties["codexNoteHelper.applySaveBehavior"].default,
@@ -340,6 +344,7 @@ test("package manifest exposes bounded and reviewable generation settings", () =
     false
   );
   for (const setting of [
+    "codexNoteHelper.confirmBeforeRun",
     "codexNoteHelper.codexCommand",
     "codexNoteHelper.allowBundledCodexFromOpenAIExtension",
     "codexNoteHelper.enableWebSearch",

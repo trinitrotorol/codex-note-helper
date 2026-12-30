@@ -6,9 +6,8 @@ configured for Codex, not as an offline or local-only model.
 
 ## Supported Versions
 
-Security fixes are provided for the latest released version only. Version 0.4.0
-extends the structured proposal and review workflow with per-heading actions,
-explicit draft locks and selection within a pending proposal.
+Security fixes are provided for the latest released version only. Version 0.5.0
+adds a local input review, comment filtering and an offline sample.
 
 ## Trust and Workspace Requirements
 
@@ -19,6 +18,10 @@ explicit draft locks and selection within a pending proposal.
   a workspace folder.
 - Untitled, Git, diff, notebook-cell, and other virtual documents are rejected
   before Codex starts.
+- **Try Offline Demo** creates a new untitled Markdown document. Only that
+  document instance can use the sample proposals. Its preview, diff and edits
+  run locally, without resolving a CLI, asking for credentials or saving a file.
+  Saving a copy creates a regular file subject to normal generation rules.
 - The extension runs on the local or remote extension host. In Remote SSH, WSL,
   Dev Containers, and Codespaces, the remote environment must provide and
   authenticate Codex.
@@ -30,17 +33,34 @@ until it passes structural and document-state validation.
 
 ## Data Sent to Codex
 
-After mandatory first-run data consent, a generation run can send:
+After mandatory first-run data consent, a generation run can send the following data.
 
-- target indexes and heading titles,
-- the direct Markdown body of each target, including source bullets and
-  the existing draft on regeneration,
-- configured mode, target policy, research field, output language, and style,
-- and fixed instructions for the structured update proposal.
+- Selected target indexes and heading titles.
+- Ancestor titles in outermost-first order, only when explicitly checked for this run.
+- The direct Markdown body of each target, including source bullets and
+  the existing draft on regeneration.
+- Configured mode, target policy, research field, output language and style.
+- Fixed instructions for the structured update proposal.
+
+The extension strips ordinary HTML comments and ownership markers from
+section input. Literal examples in inline code, fenced code and indented code
+remain part of the input. This is a Markdown parser, not a secret detector.
+Other text such as links, credentials written in prose, code and user-defined
+generation preferences can still contain sensitive information. Check the
+exact CLI input before sending. Regeneration retains local comments inside the
+replaced draft at the end of the new block, in their original order.
+
+The local review opens by default. The panel has no file access through
+webview resources, no command links, and no network sources. It displays
+text without rendering Markdown or HTML. The extension host builds the exact
+prompt and accepts only choices tied to the current review revision. Changing
+the source note invalidates the selection. Closing the panel cancels the run.
+Parent titles are off by default and never include the parent body. A suggested
+heading level always requires confirmation and does not change saved settings.
 
 Workspace and file paths plus unselected note text are not placed in the prompt
-or used as the working directory. Every selected section is placed on stdin; if
-the target policy selects every matching section, their combined content can
+or used as the working directory. Every selected section is placed on stdin.
+If the target policy selects every matching section, their combined content can
 contain most of the note. Codex runs in an isolated directory under
 extension-owned global storage. The CLI or provider may attach metadata about
 that isolated runtime under its own policy. It may send selected-section data to
@@ -66,8 +86,7 @@ as access control for confidential data.
 
 Declining data consent starts no generation process and changes no file. The
 Privacy Details action opens the `SECURITY.md` packaged with the installed
-extension, rather than a mutable online copy. The target-summary confirmation
-policy does not bypass first-run consent.
+extension. The input review setting does not bypass first-run consent.
 
 ## Process Isolation
 
@@ -102,12 +121,11 @@ proposal.
 `--ignore-user-config` while retaining the current Codex authentication. If the
 setting is disabled, supported provider/model defaults may affect generation.
 The read-only sandbox, ignored repository rules, schema, limits, and validation
-remain fixed. Disabling this isolation, or enabling web search, forces a modal
-target-summary confirmation on every run even when `confirmBeforeRun` is
-`never`.
+remain fixed. Disabling this isolation or enabling web search forces input
+review on every run, even when `confirmBeforeRun` is `never`.
 
 `codexNoteHelper.codexCommand`, the bundled-fallback switch, web-search access,
-and user-configuration isolation are machine-scoped settings. The command
+input review and user-configuration isolation are machine-scoped settings. The command
 accepts only an executable name or absolute executable path; command-line
 arguments are rejected. A name is resolved from `PATH` first. When the name is
 the default `codex`, the optional bundled executable is considered only if no
@@ -248,7 +266,7 @@ Diagnostic logs are stored only in extension-owned global storage. They always
 contain bounded timestamps, process-start state, allowlisted phase/reason codes,
 counts, and truncation flags only when a process started. Prompts, model output,
 stdout, stderr, stack traces, paths, command arguments, headings, unknown error
-codes, and raw error messages are never written. Version 0.4.0 does not create
+codes, and raw error messages are never written. Version 0.5.0 does not create
 or append a log in the workspace; the removed workspace-log setting is ignored.
 
 - Log and notification strings are bounded.

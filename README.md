@@ -1,19 +1,21 @@
-# Codex Note Helper
+# Codex Note Helper — AI Markdown Drafts
 
 [日本語](README.ja.md)
 
-![Codex Note Helper icon](media/icon.png)
+Draft missing Markdown sections with Codex CLI. Protect your edits, review
+the diff, and apply only the changes you want.
 
-Draft research, general, or job-search notes with Codex CLI. Generate one
-Markdown section, fill missing drafts in a batch, or lock a draft after
-editing it. Choose which headings to keep in the VS Code diff. Your note
-changes only when you click **Apply**.
+You revised **Self-attention** by hand. Lock it, preview drafts for **KV cache**
+and **Speculative decoding**, then keep just **KV cache** in one undoable edit.
 
-![Animated capture of Codex Note Helper running in an isolated VS Code window with synthetic note data: Markdown editing and preview, generation progress, diff review, explicit Apply, and the unsaved result.](media/demo.gif)
+![VS Code demo showing a locked edit, two sample drafts, and only KV cache selected and applied.](media/demo.gif)
 
-_Captured in an isolated VS Code profile with fixed synthetic note and proposal
-data. Recording does not invoke Codex or include account, host-specific path, or
-provider data._
+**Try it without an account.** Open the Command Palette in a trusted VS Code
+window and run **Codex Notes: Try Offline Demo**. Click **Preview locally**,
+then **Choose headings…**. Uncheck the second item, press Enter and click
+**Apply 1 of 2**. The demo uses fixed examples in a new unsaved note.
+It never starts Codex CLI or sends a request. Close the sample without saving
+when you're done.
 
 [Install from the VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=trinitrotorol.codex-note-helper)
 
@@ -26,31 +28,33 @@ plan usage and, depending on the configured CLI provider, can incur provider
 charges. Codex authentication and provider terms still apply. Codex Note Helper
 does not require or store a separate API key.
 
-## 60-second quick start
+## Use your own Markdown
 
-1. Install and sign in to a compatible Codex CLI on the local or remote VS Code
-   extension host. Alternatively, install the official OpenAI VS Code extension
-   and explicitly select its bundled CLI.
-2. Install Codex Note Helper and run
-   **Codex Notes: Choose Codex CLI Source**.
-3. Run **Codex Notes: Run Diagnostics**. Diagnostics checks the executable and
-   required CLI flags; it does not send note content or submit a note-generation
-   request.
-4. Open a saved Markdown file in a trusted window and add a heading:
+1. Install and sign in to Codex CLI on the VS Code extension host. Run
+   **Codex Notes: Choose Codex CLI Source** to select it or explicitly use the
+   official OpenAI extension's bundled CLI.
+2. Run **Codex Notes: Run Diagnostics**. This checks the executable and required
+   flags. It cannot verify sign-in or whether a generation request will succeed.
+3. Open a saved Markdown file in a trusted window and try this outline.
 
    ```markdown
-   # Hamiltonian simulation
+   # Transformer notes
+
+   ## KV cache
+
+   ## Speculative decoding
    ```
 
-5. Click **Generate with Codex** above the heading. Alternatively, put the
-   cursor in the section and run **Generate or Regenerate Current Heading**.
-6. Inspect the diff, then explicitly Apply or Discard it. If the notification
-   hides, use the persistent status-bar item or any of the pending-review
-   commands—reopening a review does not run Codex again.
+4. Run **Codex Notes: Generate Only Missing Drafts**. The H1 contains other
+   headings, so the extension offers the two empty H2 sections for this run.
+5. Check the selected text and expand **Exact CLI input, including preferences**.
+   Uncheck anything you want to keep local. **Send to Codex CLI** submits the
+   selected sections. Cancel or close the tab to stop before sending.
+6. Review the diff. Choose **Apply** or **Discard**. If the notification
+   disappears, use the status bar to reopen the same proposal.
 
-Codex Note Helper intentionally provides no default keyboard shortcut, avoiding
-conflicts with VS Code and other extensions. Assign one from Keyboard Shortcuts
-if desired.
+For a single section, click **Generate with Codex** above its heading or run
+**Generate or Regenerate Current Heading**. No keyboard shortcuts are assigned.
 
 ## Work one heading at a time
 
@@ -66,9 +70,9 @@ counts against the default limit of 25.
 | Change your mind | Reopen the checklist before Apply. Escape or an empty selection keeps the previous diff. Changing the selection never calls Codex again. |
 
 Inspect the filtered diff and click **Apply** to accept the checked edits in
-one undo step and discard the remaining proposals. Selection happens after
-generation. To limit what you send, start with a single heading or a
-missing-only batch.
+one undo step and discard the remaining proposals. This second selection
+controls only what changes in your file. Use the input review before sending
+to control what leaves your editor.
 
 Locking changes only the `locked` flag on the draft's opening Markdown
 comment. It starts no CLI and leaves saving to you or VS Code Auto Save.
@@ -77,9 +81,11 @@ before sharing a note with a 0.3.x client, which rejects unknown markers.
 
 ## Batch generation
 
-Batch commands and the target list use `headingLevel`. Individual actions work
-at any heading level. Both respect `fillPolicy` and preserve writing outside
-the managed block.
+Batch commands and the target list prefer `headingLevel`. If it has no
+eligible headings, the level with the most matches is suggested. Ties favor
+the shallower level. Use the level selector in input review to choose another
+eligible level. The choice lasts for one run and never changes your settings.
+Individual actions work at any level. All actions respect `fillPolicy`.
 
 - `emptyOnly` targets empty sections. Batches skip existing drafts by default.
 - `emptyOrBulletsOnly` also allows source lists. Batches still skip existing drafts.
@@ -95,12 +101,15 @@ the managed block.
 
 ## Safety at a glance
 
-- Codex receives each selected title, its direct body (including the existing
-  draft on regeneration), and generation preferences. A parent's input stops
-  at its first child heading. Workspace and
-  file paths plus unselected note text are not placed in the prompt. If the
-  target policy selects every matching section, the combined selected content
-  can contain most of the note.
+- The input review opens by default. It shows the title and direct Markdown
+  of each target, including a previous draft on regeneration. The input stops
+  at the next user heading. Unchecked sections, ownership markers, file paths
+  and ordinary HTML comments are excluded. Comment examples inside code stay
+  in the input. Check the exact input before sending sensitive notes.
+- For repeated titles such as **Methods**, turn on **Include parent titles for
+  this run** to distinguish papers. This adds only the ancestor titles to each
+  target. The option starts off each time. Parent bodies and sibling sections
+  are excluded. Selected content can still cover most of a note.
 - Codex runs from extension-owned storage in a read-only, ephemeral sandbox;
   repository rules are ignored, approval mode is fixed to `never`, and shell,
   app, hook, and multi-agent tools are disabled.
@@ -121,7 +130,7 @@ for the complete threat model and controls.
 Codex Note Helper itself sends no separate analytics or usage telemetry. VS Code,
 the Codex CLI, and the configured provider have their own policies and settings.
 
-## Requirements
+## Requirements for Codex generation
 
 - VS Code 1.85.0 or newer.
 - A trusted VS Code window and a saved local or remote Markdown file.
@@ -133,11 +142,13 @@ the Codex CLI, and the configured provider have their own policies and settings.
 
 Only `file` and `vscode-remote` documents are accepted. Untitled documents,
 Git/diff documents, virtual workspaces, and untrusted workspaces are rejected.
+The offline demo alone uses an untitled sample in a trusted window.
 
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
+| **Try Offline Demo** | Review sample drafts without Codex CLI, credentials or network access. |
 | **Generate and Review Target Heading Updates** | Generate, validate, and open a mandatory diff. |
 | **Generate or Regenerate Current Heading** | Propose changes only for the heading at the cursor. |
 | **Generate Only Missing Drafts** | Skip existing drafts in any batch policy. |
@@ -165,7 +176,7 @@ Git/diff documents, virtual workspaces, and untrusted workspaces are rejected.
 | `codexNoteHelper.researchField` | empty | Optional research context. |
 | `codexNoteHelper.outputLanguage` | English or Japanese UI default | Requested output language. |
 | `codexNoteHelper.noteStyle` | empty | Optional style instruction. |
-| `codexNoteHelper.headingLevel` | `1` | Heading level for batches and the target list, H1–H6. |
+| `codexNoteHelper.headingLevel` | `1` | Preferred level for batches and the target list, H1–H6. |
 | `codexNoteHelper.showCodeLens` | `true` | Show actions above headings. Requires VS Code's `editor.codeLens` setting. |
 | `codexNoteHelper.codexCommand` | `codex` | Machine-scoped executable name or absolute path. |
 | `codexNoteHelper.allowBundledCodexFromOpenAIExtension` | `false` | Allow the official extension bundle only after explicit opt-in. |
@@ -173,9 +184,9 @@ Git/diff documents, virtual workspaces, and untrusted workspaces are rejected.
 | `codexNoteHelper.showCodexProgress` | `true` | Show bounded fixed-stage progress. |
 | `codexNoteHelper.timeoutSeconds` | `300` | Stop after 30–1800 seconds. |
 | `codexNoteHelper.maxTargetHeadings` | `25` | Maximum targets in one run. |
-| `codexNoteHelper.maxInputCharacters` | `500000` | Maximum active-document size. |
+| `codexNoteHelper.maxInputCharacters` | `500000` | Character limit for both the active note and the final CLI input. |
 | `codexNoteHelper.maxOutputBytes` | `1048576` | Maximum captured CLI output. |
-| `codexNoteHelper.confirmBeforeRun` | `appendAlways` | Control routine target-summary confirmations. |
+| `codexNoteHelper.confirmBeforeRun` | `always` | Review the exact input before sending. Machine-scoped. Skipped reviews omit parent titles. |
 | `codexNoteHelper.ignoreCodexUserConfiguration` | `true` | Run with `--ignore-user-config` while retaining CLI authentication. |
 | `codexNoteHelper.applySaveBehavior` | `leaveUnsaved` | Leave applied edits unsaved, or save only if the note was clean immediately before Apply. VS Code Auto Save still applies. |
 

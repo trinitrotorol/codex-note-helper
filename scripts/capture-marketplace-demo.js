@@ -24,7 +24,7 @@ const SAFE_TEMP_DIR = path.join(CAPTURE_ROOT, "temp");
 const CODE_ROOT = path.join(
   REPO_ROOT,
   ".vscode-test",
-  "vscode-win32-x64-archive-1.135.0"
+  "vscode-win32-x64-archive-1.151.1"
 );
 const CODE_EXECUTABLE = path.join(CODE_ROOT, "Code.exe");
 const LOCAL_NODE_DIR = path.join(REPO_ROOT, ".tools", "node");
@@ -38,10 +38,10 @@ const HEIGHT = 720;
 const POLL_MS = 100;
 const DEFAULT_TIMEOUT_MS = 45_000;
 
-const DEMO_NOTE = "# Hamiltonian simulation\n";
-const EXPECTED_DEMO_OWNERSHIP_ID = `heading-${createHash("sha256")
-  .update("atx\0" + "1\0Hamiltonian simulation", "utf8")
-  .digest("hex")}-1`;
+const EXPECTED_DEMO_IDS = new Set(
+  ["Self-attention", "KV cache", "Speculative decoding"].map((title) =>
+    "heading-" + createHash("sha256").update("atx\0" + "2\0" + title, "utf8").digest("hex") + "-1")
+);
 const PRIVATE_LOCAL_IDENTIFIERS = [...new Set(
   [
     process.env.USERNAME,
@@ -163,7 +163,7 @@ function writeSettings() {
     "breadcrumbs.enabled": false,
     "chat.disableAIFeatures": true,
     "codexNoteHelper.applySaveBehavior": "leaveUnsaved",
-    "codexNoteHelper.confirmBeforeRun": "never",
+    "codexNoteHelper.confirmBeforeRun": "always",
     "codexNoteHelper.enableWebSearch": false,
     "codexNoteHelper.fillPolicy": "emptyOnly",
     "codexNoteHelper.headingLevel": 1,
@@ -173,12 +173,20 @@ function writeSettings() {
     "codexNoteHelper.showCodexProgress": true,
     "diffEditor.hideUnchangedRegions.enabled": false,
     "diffEditor.renderSideBySide": false,
-    "diffEditor.wordWrap": "on",
+    "diffEditor.wordWrap": "off",
     "editor.cursorBlinking": "solid",
-    "editor.fontSize": 16,
+    "editor.fontSize": 14,
+    "editor.lineHeight": 19,
+    "window.zoomLevel": 1,
+    "editor.codeLensFontSize": 14,
+    "editor.lineNumbers": "off",
+    "editor.stickyScroll.enabled": false,
+    "editor.scrollbar.vertical": "hidden",
+    "editor.scrollbar.horizontal": "hidden",
     "editor.minimap.enabled": false,
     "editor.renderWhitespace": "none",
-    "editor.wordWrap": "on",
+    "editor.wordWrap": "off",
+    "[markdown]": { "editor.wordWrap": "off" },
     "extensions.autoCheckUpdates": false,
     "extensions.autoUpdate": false,
     "extensions.ignoreRecommendations": true,
@@ -259,29 +267,6 @@ function packageAndInstall(manifest) {
       shell: process.platform === "win32",
       stdio: "inherit"
     }
-  );
-}
-
-function exposeCaptureHook(manifest) {
-  const installedMain = path.join(
-    EXTENSIONS_DIR,
-    `trinitrotorol.codex-note-helper-${manifest.version}`,
-    "extension.js"
-  );
-  assertRegularFile(installedMain, "The isolated installed extension entry point");
-  fs.appendFileSync(
-    installedMain,
-    [
-      "",
-      "// Capture-only staging hook; this installed copy is never packaged.",
-      "const __captureActivate = module.exports.activate;",
-      "module.exports.activate = async function captureActivate(context) {",
-      "  await __captureActivate(context);",
-      "  return { __captureRequestApply: requestApply };",
-      "};",
-      ""
-    ].join("\n"),
-    "utf8"
   );
 }
 
@@ -556,7 +541,7 @@ function textViolations(text) {
     /id=heading-((?:[a-f0-9]\s*){64})-([1-9][0-9]*)/giu,
     (match, spacedDigest, occurrence) => {
       const actualId = `heading-${spacedDigest.replace(/\s/gu, "")}-${occurrence}`;
-      if (actualId !== EXPECTED_DEMO_OWNERSHIP_ID) {
+      if (!EXPECTED_DEMO_IDS.has(actualId)) {
         violations.push("unexpected-ownership-id");
         return match;
       }
@@ -584,7 +569,7 @@ function textViolations(text) {
   if (
     PRIVATE_LOCAL_IDENTIFIERS.some((identifier) =>
       new RegExp(`(?:^|[^A-Za-z0-9_])${escapeRegExp(identifier)}(?:[^A-Za-z0-9_]|$)`, "iu")
-        .test(sanitized)
+        .test(sanitized.replace(/\b(?:Codex Note Helper|Codex Notes|Codex draft|Codex update|codex-note-helper)\b/gu, ""))
     )
   ) {
     violations.push("local-user");
@@ -601,7 +586,7 @@ async function collectVisibleTexts(port, workbench) {
   const targets = (await fetchTargets(port)).filter(
     (target) =>
       target &&
-      target.type === "page" &&
+      ["page", "iframe"].includes(target.type) &&
       target.webSocketDebuggerUrl &&
       target.id !== workbench.target.id &&
       !String(target.url || "").toLowerCase().startsWith("devtools:")
@@ -610,7 +595,10 @@ async function collectVisibleTexts(port, workbench) {
     const client = new CdpClient(target.webSocketDebuggerUrl, port);
     try {
       await client.connect();
-      texts.push(String((await client.evaluate("document.body ? document.body.innerText : ''")) || ""));
+      texts.push(String((await client.evaluate(`[
+        document.body?.innerText,
+        ...[...document.querySelectorAll("iframe")].map(frame => frame.contentDocument?.body?.innerText)
+      ].filter(Boolean).join("\\n")`)) || ""));
     } finally {
       client.close();
     }
@@ -669,7 +657,8 @@ async function visibleButtonCenter(client, label) {
       const text = String(candidate.textContent || '').replace(/\\s+/g, ' ').trim();
       const rect = candidate.getBoundingClientRect();
       const style = getComputedStyle(candidate);
-      return text === wanted && rect.width > 0 && rect.height > 0 &&
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      return text === wanted && rect.width > 0 && rect.height > 0 && candidate.contains(hit) &&
         style.visibility !== 'hidden' && style.display !== 'none';
     });
     if (!element) return undefined;
@@ -709,29 +698,6 @@ async function releasePointer(client, center) {
   });
 }
 
-async function cancelPressedPointer(client) {
-  const safePoint = { x: 8, y: 8 };
-  await client.request("Input.dispatchMouseEvent", {
-    button: "left",
-    buttons: 1,
-    type: "mouseMoved",
-    x: safePoint.x,
-    y: safePoint.y
-  });
-  await releasePointer(client, safePoint);
-}
-
-async function clickVisibleButton(client, label) {
-  const center = await visibleButtonCenter(client, label);
-  if (!center) {
-    return false;
-  }
-  await movePointer(client, center);
-  await pressPointer(client, center);
-  await releasePointer(client, center);
-  return true;
-}
-
 function stageExists(stage) {
   return fs.statSync(
     path.join(CONTROL_DIR, `${stage}.ready.json`),
@@ -740,7 +706,9 @@ function stageExists(stage) {
 }
 
 async function waitForStage(stage, timeoutMs = DEFAULT_TIMEOUT_MS) {
-  await waitFor(() => stageExists(stage), `capture stage '${stage}'`, timeoutMs);
+  await waitFor(() => stageExists(stage) || stageExists("99-failed"), `capture stage '${stage}'`, timeoutMs);
+  if (stageExists("99-failed")) throw new Error("The extension host rejected the demo state.");
+  process.stdout.write(`Captured state ready: ${stage}\n`);
 }
 
 function releaseGate(gate) {
@@ -770,7 +738,6 @@ function launchArguments() {
 
 async function runIsolatedWindow(mode, manifest, drive) {
   resetDirectory(CONTROL_DIR);
-  fs.writeFileSync(path.join(DEMO_WORKSPACE, "note.md"), DEMO_NOTE, "utf8");
   fs.rmSync(DEVTOOLS_PORT_FILE, { force: true });
 
   const runPromise = runTests({
@@ -811,53 +778,81 @@ async function runIsolatedWindow(mode, manifest, drive) {
   }
 }
 
+async function previewButton(port, workbench) {
+  const frame = await workbench.client.evaluate(`(() => {
+    const iframe = [...document.querySelectorAll("iframe")].find(item => item.getBoundingClientRect().width > 0);
+    const rect = iframe?.getBoundingClientRect();
+    return rect && { x: rect.left, y: rect.top };
+  })()`);
+  if (!frame) return;
+  for (const target of await fetchTargets(port)) {
+    if (!["iframe", "page"].includes(target.type) || !target.webSocketDebuggerUrl ||
+        !String(target.url).startsWith("vscode-webview:")) continue;
+    const client = new CdpClient(target.webSocketDebuggerUrl, port);
+    try {
+      await client.connect();
+      const rect = await client.evaluate(`(() => {
+        const docs = [document, ...[...document.querySelectorAll("iframe")].map(item => item.contentDocument)];
+        const button = docs.map(doc => doc?.getElementById("send"))
+          .find(item => item?.textContent === "Preview locally" && !item.disabled);
+        const rect = button?.getBoundingClientRect();
+        return rect?.width && { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      })()`);
+      if (rect) return { x: frame.x + rect.x, y: frame.y + rect.y };
+    } finally {
+      client.close();
+    }
+  }
+}
+
+async function click(client, center) {
+  await movePointer(client, center);
+  await pressPointer(client, center);
+  await releasePointer(client, center);
+}
+
 async function captureDemo(port, workbench) {
-  await waitForStage("01-edit-preview");
-  await captureFrame(port, workbench, "01-edit-preview", "note.md");
-  releaseGate("start-generation");
-
-  await waitForStage("02-generation-started");
-  await captureFrame(
-    port,
-    workbench,
-    "02-generating-a",
-    "Generating a preview for 1 section(s) with Codex"
-  );
-  await delay(450);
-  await captureFrame(
-    port,
-    workbench,
-    "03-generating-b",
-    "Generating a preview for 1 section(s) with Codex"
-  );
-  releaseGate("finish-generation");
-
-  await waitForStage("03-review");
-  const applyCenter = await waitFor(
-    () => visibleButtonCenter(workbench.client, "Apply changes"),
-    "the real Apply changes notification button"
-  );
-  await movePointer(workbench.client, applyCenter);
-  await delay(180);
-  await captureFrame(port, workbench, "04-review", "Apply changes");
-  await pressPointer(workbench.client, applyCenter);
-  try {
-    await delay(100);
-    await captureFrame(port, workbench, "05-apply-pressed", "Apply changes");
-  } finally {
-    await cancelPressedPointer(workbench.client);
-  }
-  if (!(await clickVisibleButton(workbench.client, "Apply changes"))) {
-    throw new Error("The real Apply changes button disappeared before activation.");
-  }
-
-  await waitForStage("04-applied");
-  await captureFrame(
-    port,
-    workbench,
-    "06-applied",
-    "Save the note when ready."
-  );
+  const client = workbench.client;
+  const frame = (name, required) => captureFrame(port, workbench, name, required);
+  const button = (label) => waitFor(() => visibleButtonCenter(client, label), label, 8000);
+  await waitForStage("01-edit");
+  await frame("01-edit", "Lock draft");
+  releaseGate("lock");
+  await waitForStage("02-lock");
+  await frame("02-lock", "Unlock draft");
+  releaseGate("preview");
+  await waitForStage("03-input");
+  const preview = await waitFor(() => previewButton(port, workbench), "the local preview button");
+  await movePointer(client, preview);
+  await frame("03-input", "Preview locally");
+  await click(client, preview);
+  await waitForStage("04-review");
+  await delay(500);
+  const choose = await button("Choose headings…");
+  await movePointer(client, choose);
+  await frame("04-review", "Apply 2 of 2");
+  await click(client, await button("Choose headings…"));
+  await waitFor(() => client.evaluate(`Boolean(document.querySelector(".quick-input-widget .monaco-list-row"))`), "the selection list", 5000);
+  await frame("05-choose", "KV cache");
+  const checkbox = await waitFor(() => client.evaluate(`(() => {
+    const row = [...document.querySelectorAll('.quick-input-widget .monaco-list-row')]
+      .find(row => row.innerText.includes("Speculative decoding"));
+    const rect = row?.querySelector('.monaco-checkbox, [role=checkbox], input[type=checkbox]')?.getBoundingClientRect();
+    return rect?.width && { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  })()`), "the second Quick Pick checkbox");
+  await click(client, checkbox);
+  const ok = await button("OK");
+  await movePointer(client, ok);
+  await delay(400);
+  await frame("06-one", "1 Selected");
+  await click(client, ok);
+  await delay(500);
+  const apply = await button("Apply 1 of 2");
+  await movePointer(client, apply);
+  await frame("07-apply", "Apply 1 of 2");
+  await click(client, await button("Apply 1 of 2"));
+  await waitForStage("08-applied");
+  await frame("08-applied", "Save the note when ready.");
   releaseGate("finish");
 }
 
@@ -900,7 +895,6 @@ async function main() {
   );
   replaceProcessEnvironment(safeEnvironment());
   packageAndInstall(manifest);
-  exposeCaptureHook(manifest);
 
   process.stdout.write("Capturing isolated VS Code renderer frames.\n");
   await runIsolatedWindow("capture", manifest, captureDemo);

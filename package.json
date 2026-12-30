@@ -2,7 +2,7 @@
   "name": "codex-note-helper",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "trinitrotorol",
   "license": "MIT",
   "repository": {
@@ -25,7 +25,7 @@
     "codex",
     "codex-cli",
     "diff-review",
-    "human-in-the-loop",
+    "markdown-drafts",
     "job-search",
     "japanese",
     "knowledge-management",
@@ -39,7 +39,7 @@
     "technical-writing",
     "日本語",
     "研究ノート",
-    "vscode-extension"
+    "markdown-ai"
   ],
   "extensionKind": [
     "workspace"
@@ -86,28 +86,34 @@
   "contributes": {
     "commands": [
       {
+        "command": "codexNoteHelper.startDemo",
+        "title": "%commands.startDemo.title%",
+        "category": "%commands.category%",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
         "command": "codexNoteHelper.fillWithCodex",
         "title": "%commands.fillWithCodex.title%",
         "category": "%commands.category%",
-        "enablement": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && (editorLangId == markdown || resourceExtname == .md)"
+        "enablement": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote || (resourceScheme == untitled && codexNoteHelper.activeDemo)) && (editorLangId == markdown || resourceExtname == .md)"
       },
       {
         "command": "codexNoteHelper.generateCurrentHeading",
         "title": "%commands.generateCurrentHeading.title%",
         "category": "%commands.category%",
-        "enablement": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && (editorLangId == markdown || resourceExtname == .md)"
+        "enablement": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote || (resourceScheme == untitled && codexNoteHelper.activeDemo)) && (editorLangId == markdown || resourceExtname == .md)"
       },
       {
         "command": "codexNoteHelper.generateMissingHeadings",
         "title": "%commands.generateMissingHeadings.title%",
         "category": "%commands.category%",
-        "enablement": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && (editorLangId == markdown || resourceExtname == .md)"
+        "enablement": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote || (resourceScheme == untitled && codexNoteHelper.activeDemo)) && (editorLangId == markdown || resourceExtname == .md)"
       },
       {
         "command": "codexNoteHelper.toggleHeadingLock",
         "title": "%commands.toggleHeadingLock.title%",
         "category": "%commands.category%",
-        "enablement": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && (editorLangId == markdown || resourceExtname == .md)"
+        "enablement": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote || (resourceScheme == untitled && codexNoteHelper.activeDemo)) && (editorLangId == markdown || resourceExtname == .md)"
       },
       {
         "command": "codexNoteHelper.cancelRun",
@@ -142,7 +148,7 @@
         "command": "codexNoteHelper.listTargetHeadings",
         "title": "%commands.listTargetHeadings.title%",
         "category": "%commands.category%",
-        "enablement": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && (editorLangId == markdown || resourceExtname == .md)"
+        "enablement": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote || (resourceScheme == untitled && codexNoteHelper.activeDemo)) && (editorLangId == markdown || resourceExtname == .md)"
       },
       {
         "command": "codexNoteHelper.deleteFailureLog",
@@ -183,20 +189,24 @@
     "menus": {
       "commandPalette": [
         {
+          "command": "codexNoteHelper.startDemo",
+          "when": "isWorkspaceTrusted"
+        },
+        {
           "command": "codexNoteHelper.fillWithCodex",
-          "when": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && (editorLangId == markdown || resourceExtname == .md)"
+          "when": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote || (resourceScheme == untitled && codexNoteHelper.activeDemo)) && (editorLangId == markdown || resourceExtname == .md)"
         },
         {
           "command": "codexNoteHelper.generateCurrentHeading",
-          "when": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && (editorLangId == markdown || resourceExtname == .md)"
+          "when": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote || (resourceScheme == untitled && codexNoteHelper.activeDemo)) && (editorLangId == markdown || resourceExtname == .md)"
         },
         {
           "command": "codexNoteHelper.generateMissingHeadings",
-          "when": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && (editorLangId == markdown || resourceExtname == .md)"
+          "when": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote || (resourceScheme == untitled && codexNoteHelper.activeDemo)) && (editorLangId == markdown || resourceExtname == .md)"
         },
         {
           "command": "codexNoteHelper.toggleHeadingLock",
-          "when": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && (editorLangId == markdown || resourceExtname == .md)"
+          "when": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote || (resourceScheme == untitled && codexNoteHelper.activeDemo)) && (editorLangId == markdown || resourceExtname == .md)"
         },
         {
           "command": "codexNoteHelper.cancelRun"
@@ -219,7 +229,7 @@
         },
         {
           "command": "codexNoteHelper.listTargetHeadings",
-          "when": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote) && (editorLangId == markdown || resourceExtname == .md)"
+          "when": "isWorkspaceTrusted && (resourceScheme == file || resourceScheme == vscode-remote || (resourceScheme == untitled && codexNoteHelper.activeDemo)) && (editorLangId == markdown || resourceExtname == .md)"
         },
         {
           "command": "codexNoteHelper.deleteFailureLog"
@@ -273,6 +283,18 @@
         "description": "%walkthrough.description%",
         "steps": [
           {
+            "id": "codexNoteHelper.offlineDemo",
+            "title": "%walkthrough.demo.title%",
+            "description": "%walkthrough.demo.description%",
+            "media": {
+              "image": "media/demo.gif",
+              "altText": "%walkthrough.demo.altText%"
+            },
+            "completionEvents": [
+              "onContext:codexNoteHelper.demoReady"
+            ]
+          },
+          {
             "id": "codexNoteHelper.chooseCli",
             "title": "%walkthrough.chooseCli.title%",
             "description": "%walkthrough.chooseCli.description%",
@@ -302,7 +324,7 @@
               "markdown": "media/walkthrough-markdown.md"
             },
             "completionEvents": [
-              "onContext:editorLangId == markdown"
+              "onContext:editorLangId == markdown && (resourceScheme == file || resourceScheme == vscode-remote)"
             ]
           },
           {
@@ -310,8 +332,7 @@
             "title": "%walkthrough.generate.title%",
             "description": "%walkthrough.generate.description%",
             "media": {
-              "image": "media/demo.gif",
-              "altText": "%walkthrough.generate.altText%"
+              "markdown": "media/walkthrough-review.md"
             },
             "completionEvents": [
               "onContext:codexNoteHelper.reviewReady"
@@ -492,7 +513,7 @@
         },
         "codexNoteHelper.confirmBeforeRun": {
           "type": "string",
-          "default": "appendAlways",
+          "default": "always",
           "enum": [
             "always",
             "appendAlways",
@@ -509,7 +530,7 @@
             "%configuration.confirmBeforeRun.enum.never%"
           ],
           "markdownDescription": "%configuration.confirmBeforeRun.description%",
-          "scope": "resource",
+          "scope": "machine",
           "order": 150
         },
         "codexNoteHelper.ignoreCodexUserConfiguration": {

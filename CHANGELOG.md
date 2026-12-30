@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.0
+
+- Review selected headings and the exact CLI input before sending. Remove
+  headings from the request independently of the existing diff checklist.
+  `confirmBeforeRun` now defaults to `always` and is machine-scoped.
+- Exclude HTML comments from generation input outside code examples. Keep
+  private comments on disk and retain annotations inside regenerated drafts
+  at the end of the new text.
+- Suggest another heading level if the preferred one has no matches. Switch
+  levels or include parent titles for one request without changing settings.
+- Run **Codex Notes: Try Offline Demo** to try locking a draft and applying
+  one of two sample changes without a CLI, account or network request.
+- Update the English and Japanese onboarding, Marketplace listing and demo.
+  Diagnostics now clarifies that sign-in and generation are untested.
+
 ## 0.4.0
 
 - Open separate bug report and feature request drafts on GitHub from the

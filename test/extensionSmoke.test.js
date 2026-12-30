@@ -31,7 +31,8 @@ test("extension entry point activates and registers every command", async () => 
       registerCodeLensProvider(selector, provider) {
         assert.deepEqual(selector, [
           { language: "markdown", scheme: "file" },
-          { language: "markdown", scheme: "vscode-remote" }
+          { language: "markdown", scheme: "vscode-remote" },
+          { language: "markdown", scheme: "untitled" }
         ]);
         assert.equal(typeof provider.provideCodeLenses, "function");
         return { dispose() {} };
@@ -150,6 +151,7 @@ test("extension entry point activates and registers every command", async () => 
       "codexNoteHelper.selectReviewHeadings",
       "codexNoteHelper.setFillPolicy",
       "codexNoteHelper.setMode",
+      "codexNoteHelper.startDemo",
       "codexNoteHelper.toggleHeadingLock"
     ]);
     await extension.deactivate();

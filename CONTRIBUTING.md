@@ -82,9 +82,11 @@ Use synthetic paths and content in tests and screenshots. Review every frame of
 Marketplace media; do not capture account names, email addresses, local paths,
 tokens, unrelated notifications, real notes, or provider output.
 
-The animated demo is captured from an isolated VS Code instance with a fixed
-synthetic note and deterministic response. It exercises the installed
-extension's real diff and Apply path without contacting Codex or a provider:
+The animated demo uses the installed extension's **Try Offline Demo** command
+in an isolated Windows VS Code 1.151.1 test window. Cache this version with
+`npm run test:vscode -- --version 1.151.1 --vsix <path-to-vsix>` first.
+The capture exercises locking, local input review, partial Apply and Undo
+without modifying the installed extension or contacting a provider.
 
 ```powershell
 npm run capture:marketplace-demo -- --python <absolute-path-to-Pillow-Python>

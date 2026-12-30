@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1
+
+- Preserve checked and unchecked headings and the current page for each
+  level in the same input review. Parent titles turn off on each level change.
+- Select just the first batch in document order when more headings match
+  than the configured limit. Review and send the selection explicitly.
+- After applying demo changes, explain that saving is optional and offer
+  **Choose CLI source** to get started with your own notes.
+
 ## 0.5.0
 
 - Review selected headings and the exact CLI input before sending. Remove

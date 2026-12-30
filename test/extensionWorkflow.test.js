@@ -3083,6 +3083,53 @@ test("the exact reviewed input is sent once, with only the chosen nested heading
   });
 });
 
+test("returning to a level keeps an excluded body out of the actual CLI input", async () => {
+  const text = "# Project\n## Skip\nPRIVATE\n## Keep\nok\n## Parent\n### Nested\n";
+  const configuration = { confirmBeforeRun: "always", headingLevel: 2, fillPolicy: "appendAlways" };
+  await withHarness({ text, configuration, markdown: ["One", "Two"] }, async (h) => {
+    const running = runCommand(h, "fillWithCodex");
+    const panel = await h.inputOpened;
+    await panel.send("toggle", 0);
+    await panel.send("parents");
+    await panel.send("level", 3);
+    await panel.send("level", 2);
+    const reviewed = panel.views.at(-1);
+    assert.equal(reviewed.includeParents, false);
+    assert.doesNotMatch(reviewed.prompt, /Skip|PRIVATE|Nested|parentTitles/);
+    assert.equal(h.runProcessCalls.length, 0);
+    await panel.send("send");
+    await running;
+    assert.equal(h.runProcessCalls.length, 1);
+    assert.equal(h.runProcessCalls[0].input, reviewed.prompt);
+    assert.deepEqual(generationTargets(h).map(row => row.title), ["Keep", "Parent"]);
+    assert.ok(h.document.getText().includes("## Skip\nPRIVATE\n"));
+    assert.equal(h.editCalls.length, 1);
+  });
+});
+
+test("selecting a first batch requires explicit Send and does not queue the remaining headings", async () => {
+  const text = "# A\n# B\n# C\n# D\n";
+  await withHarness({ text, configuration: { maxTargetHeadings: 2 }, markdown: ["One", "Two"] }, async (h) => {
+    const running = runCommand(h, "generateMissingHeadings");
+    const panel = await h.inputOpened;
+    await panel.send("selectFirst");
+    const reviewed = panel.views.at(-1);
+    assert.deepEqual(reviewed.rows.map(row => row.checked), [true, true, false, false]);
+    assert.equal(h.runProcessCalls.length, 0);
+    assert.equal(h.resolverCalls.length, 0);
+    assert.equal(panel.disposed, false);
+    await panel.send("send");
+    await running;
+    assert.equal(h.runProcessCalls.length, 1);
+    assert.equal(h.runProcessCalls[0].input, reviewed.prompt);
+    assert.deepEqual(generationTargets(h).map(row => row.title), ["A", "B"]);
+    assert.ok(h.document.getText().endsWith("# C\n# D\n"));
+    const success = h.informationMessages.at(-1);
+    assert.match(success.message, /Save the note when ready/);
+    assert.deepEqual(success.actions, []);
+  });
+});
+
 test("review never starts the CLI after cancellation, close, a source edit or a tab close", async () => {
   for (const stop of ["cancel", "dispose", "changeDocument", "closeDocument"]) {
     const configuration = { confirmBeforeRun: "always" };
@@ -3146,6 +3193,11 @@ test("the offline demo protects the original and uses the normal partial Apply w
     assert.equal(h.editCalls.length, 1);
     assert.equal(h.editCalls[0].document, sample);
     assert.ok(sample.isDirty);
+    const success = h.informationMessages.at(-1);
+    assert.match(success.message, /Saving the sample is optional/);
+    assert.doesNotMatch(success.message, /Save the note when ready/);
+    assert.deepEqual(success.actions, ["Choose CLI source"]);
+    assert.equal(h.quickPickCalls.length, 1); // The diff checklist only.
     assert.match(sample.getText(), /My edit/);
     assert.match(sample.getText(), /Reuse keys/);
     assert.doesNotMatch(sample.getText(), /A small model/);
@@ -3162,6 +3214,30 @@ test("the offline demo protects the original and uses the normal partial Apply w
     assert.equal(h.failureLogs.length, 0);
     assert.equal(h.saveCalls.length, 0);
     assert.equal(h.configUpdates.length, 0);
+  });
+});
+
+test("the demo offers CLI setup only after Apply and only opens the picker on request", async () => {
+  await withHarness({ autoPreview: true, deferSuccessNotification: true }, async (h) => {
+    await settleWithin(runCommand(h, "startDemo"));
+    const sample = h.vscode.window.activeTextEditor.document;
+    const success = h.informationMessages.at(-1);
+    assert.match(success.message, /Applied 2 generated sections/);
+    assert.deepEqual(success.actions, ["Choose CLI source"]);
+    assert.equal(h.quickPickCalls.length, 0);
+    h.resolveSuccessMessage(success.actions[0]);
+    await waitForCondition(() => h.quickPickCalls.length === 1);
+    assert.ok(h.executedCommands.some(call => call.id === "codexNoteHelper.chooseCliSource"));
+    assert.ok(sample.isDirty && !sample.isClosed);
+    assert.equal(h.configUpdates.length, 0);
+    assert.equal(h.runProcessCalls.length, 0);
+    assert.equal(h.saveCalls.length, 0);
+  });
+  await withHarness({ autoPreview: true, reviewChoice: "discard" }, async (h) => {
+    await runCommand(h, "startDemo");
+    assert.equal(h.informationMessages.some(m => m.actions.includes("Choose CLI source")), false);
+    assert.equal(h.quickPickCalls.length, 0);
+    assert.equal(h.editCalls.length, 0);
   });
 });
 

@@ -130,6 +130,71 @@ test("review binds Send to the latest host selection and resets context on level
   assert.doesNotMatch(request.prompt, /parentTitles|Project|injected/);
 });
 
+test("review remembers exclusions by level and row, including an empty selection, only until closed", () => {
+  const source = "# Book\n## Same\nPRIVATE\n## Same\nKeep this\n## Group\n### Detail\n";
+  const open = () => prepare(source, { headingLevel: 2, fillPolicy: "appendAlways" });
+  const send = open();
+  const initial = send("ready").view;
+  assert.equal(initial.level, 2);
+  assert.equal(initial.labels.selectFirst, "");
+  assert.equal(send("selectFirst"), undefined);
+  const kept = send("toggle", 0).view;
+  assert.doesNotMatch(kept.prompt, /PRIVATE/);
+  assert.ok(send("parents").view.includeParents);
+  assert.equal(send("level", 3).view.includeParents, false);
+  assert.ok(send("clear").view.problem);
+  const restored = send("level", 2).view;
+  assert.deepEqual(restored.rows.map(row => row.checked), [false, true, true]);
+  assert.equal(restored.includeParents, false);
+  assert.equal(restored.prompt, kept.prompt);
+  assert.match(restored.prompt, /Keep this/);
+  assert.equal(send("level", 3).view.rows[0].checked, false);
+  assert.equal(send("send"), undefined);
+  send("level", 2);
+  assert.equal(send("send").request.prompt, kept.prompt);
+  assert.equal(open()("ready").view.prompt, initial.prompt);
+});
+
+test("selecting the first batch uses the host limit in document order and preserves later edits across pages", () => {
+  const source = "# Book\n" + Array.from({ length: 52 }, (_, i) => "## Row " + (i + 1) + "\n").join("") +
+    "## Group\n### Detail\n";
+  for (const limit of [1, 7, 25, 30]) {
+    const send = prepare(source, { maxTargetHeadings: limit });
+    const first = send("ready").view;
+    assert.equal(first.labels.selectFirst, "Select only the first " + limit);
+    assert.ok(first.problem);
+    assert.equal(send("send"), undefined);
+    send("next");
+    assert.equal(send("selectFirst", null, { revision: first.revision }), undefined);
+    const limited = send("selectFirst", 200).view;
+    assert.equal(limited.previous, false);
+    assert.equal(limited.problem, "");
+    assert.equal(send("send", null, { revision: first.revision }), undefined);
+    assert.deepEqual(data(limited.prompt).targets.map(row => row.title),
+      Array.from({ length: limit }, (_, i) => "Row " + (i + 1)));
+    const page = send("next").view;
+    assert.equal(page.rows.filter(row => row.checked).length, Math.max(0, limit - 25));
+    send("toggle", 25);
+    const other = send("level", 3).view;
+    assert.equal(other.labels.selectFirst, "");
+    const returned = send("level", 2).view;
+    assert.equal(returned.rows[0].index, 25);
+    assert.equal(returned.rows[0].checked, limit <= 25);
+    assert.equal(send("clear").view.prompt, undefined);
+    assert.equal(send("selectFirst").view.prompt, limited.prompt);
+    assert.equal(send("send").request.prompt, limited.prompt);
+  }
+});
+
+test("a first batch is never sent automatically or allowed to exceed the input size limit", () => {
+  const send = prepare("# " + "x".repeat(3000) + "\n# Other\n",
+    { maxTargetHeadings: 1, maxInputCharacters: 2500 });
+  send("ready");
+  assert.match(send("selectFirst").view.problem, /2500/);
+  assert.equal(send("send"), undefined);
+  assert.equal(send("cancel").done, true);
+});
+
 test("review blocks invalid counts and oversized prompts and supports paging without silent truncation", () => {
   const send = prepare("# Same\n".repeat(26));
   const page = send("ready").view;

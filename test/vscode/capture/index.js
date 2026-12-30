@@ -45,7 +45,7 @@ async function waitFor(check, label, timeoutMs = STAGE_TIMEOUT_MS) {
 async function waitForGate(gate) {
   const gatePath = path.join(controlDirectory(), `${gate}.go`);
   await waitFor(
-    async () => Boolean(await fs.promises.stat(gatePath, { throwIfNoEntry: false })),
+    () => Boolean(fs.statSync(gatePath, { throwIfNoEntry: false })),
     `capture gate '${gate}'`
   );
 }

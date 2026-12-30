@@ -14,8 +14,9 @@ and **Speculative decoding**, then keep just **KV cache** in one undoable edit.
 window and run **Codex Notes: Try Offline Demo**. Click **Preview locally**,
 then **Choose headings…**. Uncheck the second item, press Enter and click
 **Apply 1 of 2**. The demo uses fixed examples in a new unsaved note.
-It never starts Codex CLI or sends a request. Close the sample without saving
-when you're done.
+It never starts Codex CLI or sends a request. You can close the sample without
+saving. To use your own notes, click **Choose CLI source** in the confirmation
+after applying a sample change.
 
 [Install from the VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=trinitrotorol.codex-note-helper)
 
@@ -86,6 +87,15 @@ eligible headings, the level with the most matches is suggested. Ties favor
 the shallower level. Use the level selector in input review to choose another
 eligible level. The choice lasts for one run and never changes your settings.
 Individual actions work at any level. All actions respect `fillPolicy`.
+
+During input review, each heading level keeps its own checkboxes and page.
+Switching levels turns off **Include parent titles for this run**. Closing
+the review clears your selections.
+
+If a level has more than `maxTargetHeadings` matches, **Select only the first 25**
+replaces your selection with the first 25 matches in document order. The
+number follows your configured limit. Review the selection before clicking
+**Send to Codex CLI**. Remaining headings are never queued automatically.
 
 - `emptyOnly` targets empty sections. Batches skip existing drafts by default.
 - `emptyOrBulletsOnly` also allows source lists. Batches still skip existing drafts.

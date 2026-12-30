@@ -6,8 +6,8 @@ configured for Codex, not as an offline or local-only model.
 
 ## Supported Versions
 
-Security fixes are provided for the latest released version only. Version 0.5.0
-adds a local input review, comment filtering and an offline sample.
+Security fixes are provided for the latest released version only. Version 0.5.1
+keeps unchecked sections excluded when you return to a heading level during review.
 
 ## Trust and Workspace Requirements
 
@@ -55,8 +55,11 @@ webview resources, no command links, and no network sources. It displays
 text without rendering Markdown or HTML. The extension host builds the exact
 prompt and accepts only choices tied to the current review revision. Changing
 the source note invalidates the selection. Closing the panel cancels the run.
-Parent titles are off by default and never include the parent body. A suggested
-heading level always requires confirmation and does not change saved settings.
+Selections are local to each level in the open review. Switching levels turns
+off parent titles, which never include the parent body. Selecting the first
+batch explicitly replaces the current level's selection, including any manual
+exclusions. It does not submit a request. A suggested heading level always
+requires confirmation and does not change saved settings.
 
 Workspace and file paths plus unselected note text are not placed in the prompt
 or used as the working directory. Every selected section is placed on stdin.
@@ -266,8 +269,8 @@ Diagnostic logs are stored only in extension-owned global storage. They always
 contain bounded timestamps, process-start state, allowlisted phase/reason codes,
 counts, and truncation flags only when a process started. Prompts, model output,
 stdout, stderr, stack traces, paths, command arguments, headings, unknown error
-codes, and raw error messages are never written. Version 0.5.0 does not create
-or append a log in the workspace; the removed workspace-log setting is ignored.
+codes, and raw error messages are never written. The extension does not create
+or append a log in the workspace. The removed workspace-log setting is ignored.
 
 - Log and notification strings are bounded.
 - `Codex Notes: Delete Diagnostic Log` deletes only the extension-owned log.

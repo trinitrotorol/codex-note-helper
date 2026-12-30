@@ -852,7 +852,8 @@ async function captureDemo(port, workbench) {
   await frame("07-apply", "Apply 1 of 2");
   await click(client, await button("Apply 1 of 2"));
   await waitForStage("08-applied");
-  await frame("08-applied", "Save the note when ready.");
+  await frame("08-applied", "Saving the sample is optional.");
+  await button("Choose CLI source");
   releaseGate("finish");
 }
 

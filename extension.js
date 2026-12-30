@@ -1806,7 +1806,9 @@ async function runGenerationWorkflow(
     documentClosed: t(
       "The note was closed after Apply, so whether the reviewed changes were kept could not be verified. Reopen the note and verify its contents."
     ),
-    leftUnsaved: t("Save the note when ready."),
+    leftUnsaved: demo
+      ? t("Saving the sample is optional. Choose a CLI source to work on your own notes.")
+      : t("Save the note when ready."),
     saveFailed: t("Saving failed; the applied changes remain unsaved."),
     saved: t("The note is saved."),
     savedWithChanges: t(
@@ -1831,10 +1833,16 @@ async function runGenerationWorkflow(
     }
   };
   try {
+    const setup = demo && saveOutcome === "leftUnsaved" ? t("Choose CLI source") : undefined;
     const confirmation = warningOutcome
       ? vscode.window.showWarningMessage(successMessage)
-      : vscode.window.showInformationMessage(successMessage);
-    Promise.resolve(confirmation).catch(reportConfirmationFailure);
+      : vscode.window.showInformationMessage(successMessage, ...(setup ? [setup] : []));
+    // An unanswered notification must not keep the generation run open.
+    Promise.resolve(confirmation).then((choice) => {
+      if (setup && choice === setup && extensionContext && vscode.workspace.isTrusted) {
+        return vscode.commands.executeCommand("codexNoteHelper.chooseCliSource");
+      }
+    }).catch(reportConfirmationFailure);
   } catch (_error) {
     reportConfirmationFailure();
   }
